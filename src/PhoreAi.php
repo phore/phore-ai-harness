@@ -53,6 +53,8 @@ final class PhoreAi
     private ?array $reasoning = ['effort' => 'low'];
     private array $responseOptions = [];
     private ?int $maxCallbackRounds = null;
+    private static ?int $defaultCompactionThreshold = null;
+    private int|null|false $compactionThreshold = false;
 
     public function __construct(OpenAiClient|string|null $client = null, private string $model = 'gpt-5-mini', private ?LoggerInterface $logger = null)
     {
@@ -142,6 +144,43 @@ final class PhoreAi
         }
 
         return clone($this, ['maxCallbackRounds' => $maxCallbackRounds]);
+    }
+
+    /**
+     * Set the process-local default auto-compaction threshold for subsequent AI
+     * requests, including global helpers and contexts without an override.
+     *
+     * @param int|null $threshold Positive token threshold, or null to disable.
+     * @throws InvalidArgumentException For a non-positive threshold.
+     * @example PhoreAi::setDefaultCompactionThreshold(100_000);
+     * @see withCompactionThreshold()
+     */
+    public static function setDefaultCompactionThreshold(?int $threshold): void
+    {
+        if ($threshold !== null && $threshold <= 0) {
+            throw new InvalidArgumentException('compaction_threshold must be a positive integer or null.');
+        }
+
+        self::$defaultCompactionThreshold = $threshold;
+    }
+
+    /**
+     * Configure provider-native auto-compaction on a new facade.
+     *
+     * @param int|null $threshold Positive token threshold, or null to disable even
+     * when a process-local default is configured.
+     * @return self A configured clone; the original remains unchanged.
+     * @throws InvalidArgumentException For a non-positive threshold.
+     * @example $ai = $ai->withCompactionThreshold(150_000);
+     * @see AiOptions
+     */
+    public function withCompactionThreshold(?int $threshold): self
+    {
+        if ($threshold !== null && $threshold <= 0) {
+            throw new InvalidArgumentException('compaction_threshold must be a positive integer or null.');
+        }
+
+        return clone($this, ['compactionThreshold' => $threshold]);
     }
 
     public function withModel(string $model): self
@@ -593,6 +632,13 @@ final class PhoreAi
 
         if ($this->responseOptions !== []) {
             $request = $request->withExtraBody($this->responseOptions);
+        }
+
+        $threshold = $this->compactionThreshold === false
+            ? self::$defaultCompactionThreshold
+            : $this->compactionThreshold;
+        if ($threshold !== null) {
+            $request = $request->withCompactionThreshold($threshold);
         }
 
         if ($context === null) {

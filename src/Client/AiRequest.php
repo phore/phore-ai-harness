@@ -126,6 +126,31 @@ final class AiRequest
         ]);
     }
 
+    /**
+     * Enable native OpenAI server-side compaction for this request.
+     * The provider manages conversation history and validates model support.
+     *
+     * @param int $threshold Positive rendered-token trigger.
+     * @return self New request with the compaction configuration.
+     * @throws InvalidArgumentException For a non-positive threshold.
+     * @example $request = $request->withCompactionThreshold(100_000);
+     * @see https://developers.openai.com/api/docs/guides/compaction
+     */
+    public function withCompactionThreshold(int $threshold): self
+    {
+        if ($threshold <= 0) {
+            throw new InvalidArgumentException('compaction_threshold must be a positive integer.');
+        }
+
+        return clone($this, [
+            'extraBody' => array_replace($this->extraBody, [
+                'context_management' => [
+                    ['type' => 'compaction', 'compact_threshold' => $threshold],
+                ],
+            ]),
+        ]);
+    }
+
     public function withTools(ToolType ...$tools): self
     {
         $converter = new OpenAiPromptTypeConverter();

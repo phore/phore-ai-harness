@@ -563,6 +563,34 @@ defaults or overridden for one call. Reasoning defaults to
 `['effort' => 'low']`. Set `reasoning => null` to omit the parameter for models
 that do not support it. Supported reasoning fields and effort values depend on
 the selected model.
+## Automatic context compaction
+
+Long conversations and tool loops accumulate context tokens. Native server-side
+compaction condenses older context when the configured token threshold is
+crossed, retaining useful conversation state for later turns. It can reduce
+future input cost and latency, but is not lossless or a hard token/cost limit.
+
+```php
+use Phore\AiHarness\AiContext;
+use Phore\AiHarness\PhoreAi;
+
+// Optional process-local default, typically set in the application bootstrap.
+PhoreAi::setDefaultCompactionThreshold(100_000);
+
+$context = new AiContext(options: ['compaction_threshold' => 150_000]);
+$result = $context->text('Review the project.');
+$result = $context->text('Continue the review.', options: ['compaction_threshold' => null]);
+```
+
+Per-call settings override context settings, which override the global default.
+A positive integer is an absolute token threshold; explicit `null` disables
+compaction for that scope. The library default is disabled. Choose a threshold
+below the selected model's context limit, leaving room for new input and output.
+The OpenAI Responses API implements compaction; unsupported models or invalid
+provider thresholds produce provider errors rather than silent adjustments.
+See [context options](docs/ai-context.md#optionen-modelle-und-provider-kontext)
+and [OpenAI compaction](https://developers.openai.com/api/docs/guides/compaction).
+
 ## Optional debug logging
 
 `debug_log` is one of the common options shown in the quick start. Set it on an
