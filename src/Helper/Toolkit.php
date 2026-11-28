@@ -99,7 +99,7 @@ final class Toolkit
     /**
      * Creates a configured `PhoreAi` facade from common function options.
      *
-     * @param array{client?: OpenAiClient|string|null, model?: string, reasoning?: array<string, mixed>|null, timeout?: int, connect_timeout?: int, debug_log?: bool|LoggerInterface, max_output_tokens?: ?int, max_callback_rounds?: ?int} $options
+     * @param array{client?: OpenAiClient|string|null, model?: string, reasoning?: array<string, mixed>|null, timeout?: int, connect_timeout?: int, debug_log?: bool|LoggerInterface, max_output_tokens?: ?int, max_callback_rounds?: ?int, compaction_threshold?: ?int} $options
      */
     public static function createAi(array $options = []): PhoreAi
     {
@@ -131,6 +131,14 @@ final class Toolkit
         $maxCallbackRounds = $options['max_callback_rounds'] ?? null;
         if ($maxCallbackRounds !== null && !is_int($maxCallbackRounds)) {
             throw new InvalidArgumentException('max_callback_rounds must be an integer or null.');
+        }
+
+        if (array_key_exists('compaction_threshold', $options)) {
+            $threshold = $options['compaction_threshold'];
+            if ($threshold !== null && !is_int($threshold)) {
+                throw new InvalidArgumentException('compaction_threshold must be an integer or null.');
+            }
+            $ai = $ai->withCompactionThreshold($threshold);
         }
 
         return $ai->withResponseOptions(

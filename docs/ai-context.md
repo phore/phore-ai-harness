@@ -791,7 +791,8 @@ $other = new AiContext(options: [
 `AiOptions`-Instanz. Eine Instanz wird unverändert zurückgegeben. Arrays
 werden validiert; unbekannte Keys wie `modle` führen zu
 `InvalidArgumentException`. Unterstützt werden `client`, `model`, `reasoning`,
-`timeout`, `connect_timeout` und `debug_log`.
+`timeout`, `connect_timeout`, `debug_log`, `max_output_tokens`,
+`max_callback_rounds` und `compaction_threshold`.
 
 Aufrufoptionen überschreiben diese Defaults nur für den jeweiligen Aufruf.
 `input`, `output_class` sowie bild- und patch-spezifische Einstellungen bleiben
@@ -804,6 +805,43 @@ Intern verkettet der Harness abgeschlossene Antworten über
 Conversation-History; vorbereitete `SystemPrompt`- und `ToolType`-Items werden
 bei jedem Request erneut angehängt. Response-Verkettung ist weiterhin nicht
 gleichbedeutend mit Prompt-Caching.
+### Automatische Context Compaction
+
+Compaction reduziert den bisherigen Modellkontext serverseitig, sobald der
+konfigurierte Token-Schwellenwert überschritten wird. Relevante Informationen
+bleiben für Folgeaufrufe verfügbar, Details können aber verloren gehen.
+Das Feature kann Input-Kosten und Latenz bei langen Conversations reduzieren,
+ist jedoch kein hartes Token- oder Kostenlimit.
+
+```php
+use Phore\AiHarness\PhoreAi;
+
+// Globaler Default für den PHP-Prozess, auch für phore_ai_text().
+PhoreAi::setDefaultCompactionThreshold(100_000);
+
+$context = new AiContext(options: new AiOptions(compactionThreshold: 150_000));
+$result = $context->text('Prüfe die Quellen.');
+
+// Nur für diesen Aufruf deaktivieren:
+$result = $context->text('Fasse zusammen.', options: ['compaction_threshold' => null]);
+```
+
+Alternativ lässt sich ein direkt verwendeter Facade mit
+`$ai = $ai->withCompactionThreshold(150_000)` konfigurieren. Der Wert ist
+modellübergreifend in absoluten Tokens angegeben und gilt auch in den
+Tool-Callback-Runden. Die Priorität ist Per-Call-Option, Context bzw. Facade,
+globaler Default, dann deaktiviert. Ohne Angabe wird geerbt; explizites
+`null` deaktiviert die Compaction. `PhoreAi::setDefaultCompactionThreshold(null)`
+setzt den globalen Default zurück.
+
+Der OpenAI-Connector verwendet die native Responses API mit
+`context_management` und `compact_threshold`; die Fortsetzung über
+`previous_response_id` bleibt unverändert. Der Provider prüft die Unterstützung
+des Modells und den Schwellenwert. Wähle diesen unterhalb des Context-Limits
+mit ausreichend Reserve für weiteren Input und Output. Bei nicht unterstützten
+Modellen wird der Provider-Fehler weitergegeben. Andere Provider sind derzeit
+nicht angebunden.
+
 ## Patch-Vertrag und Teilfehler
 
 Die interne Schreiboperation verwendet für Text `edits` und für Dateien eine
