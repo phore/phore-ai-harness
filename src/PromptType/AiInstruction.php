@@ -8,7 +8,11 @@ use InvalidArgumentException;
 use RuntimeException;
 
 /**
- * Explicit trusted model instructions.
+ * Trusted developer guidance limited to the current operation.
+ *
+ * Sent through top-level instructions on every tool round of that operation.
+ * Prepared AiInstruction instances are reapplied to every AiContext operation.
+ * Use DeveloperPrompt for rules that should persist in the provider history.
  *
  * External or user-controlled data belongs in AiContent, never here.
  */
@@ -42,10 +46,13 @@ final readonly class AiInstruction implements PromptType
         return new self($content);
     }
 
-    public function type(): string { return 'system'; }
+    public function type(): string
+    {
+        return 'instruction';
+    }
 
     public function toArray(): array
     {
-        return ['type' => 'system', 'text' => $this->text];
+        return ['type' => $this->type(), 'text' => $this->text];
     }
 }

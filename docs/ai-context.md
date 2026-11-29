@@ -504,11 +504,12 @@ $intro = phore_ai_text('Schreibe jetzt die Einleitung.', [
 ]);
 ```
 
-Vorbereitete Daten-Prompts werden beim ersten Root-Request eingebracht und
-liegen danach in der Response-Historie. `SystemPrompt` und `ToolType` werden
-dagegen bei jedem Request erneut angehängt, damit Instructions und Tools aktiv
-bleiben. Ein Rollback auf den leeren Ausgangspunkt lädt die vorbereiteten Daten
-beim nächsten Request erneut.
+Vorbereitete Daten-Prompts und `DeveloperPrompt` werden beim ersten
+Root-Request eingebracht und bleiben danach in der Response-Historie.
+Vorbereitete `AiInstruction` und die veralteten `SystemPrompt`-Typen werden
+dagegen für jede Operation erneut als aufrufbezogene Anweisungen gesetzt.
+Tools werden bei den Requests mitgegeben, die sie benötigen. Ein Rollback auf
+den leeren Ausgangspunkt lädt den vorbereiteten Startkontext erneut.
 
 Die Registry lebt nur innerhalb des PHP-Prozesses beziehungsweise Requests
 und wird nicht automatisch zwischen Worker-Prozessen geteilt. Für Session- oder
@@ -532,6 +533,89 @@ Ein bereits gehaltenes Objekt bleibt nach `forget()` gültig. Ein einzelner
 Kontext darf nicht gleichzeitig oder reentrant verwendet werden. Für
 unabhängige Ausführungspfade wird er vorher geklont.
 
+## Dauerhafte und aufrufbezogene Anweisungen
+
+Der Harness unterscheidet die Lebensdauer einer Anweisung ausdrücklich:
+
+| Typ | Verwendung | Verhalten in der Responses API |
+| --- | --- | --- |
+| Vorbereiteter `DeveloperPrompt` | Dauerhafte Anwendungsregeln | Einmal als `input`-Nachricht mit `role: developer` am Root. |
+| `DeveloperPrompt` in einem späteren Aufruf | Bewusstes dauerhaftes Regelupdate | Neue Developer-Nachricht an die bestehende History anhängen. |
+| `AiInstruction` | Regeln für eine Operation | Top-Level-`instructions` bei jedem Request dieser Operation, einschließlich Tool-Runden. |
+| Vorbereiteter `AiInstruction` | Wiederkehrende aufrufbezogene Regeln | Auf jede neue Operation erneut anwenden. |
+| `SystemPrompt`, `DefaultSystemPrompt` | Bestehende Integrationen | Veraltet; weiterhin aufrufbezogene `instructions`. |
+
+Die erste Developer-Nachricht bleibt bei `previous_response_id` erhalten.
+Top-Level-`instructions` übernimmt OpenAI nicht automatisch; dafür sorgt der
+Harness innerhalb der jeweiligen Operation. Vorbereitete Anweisungen müssen
+deshalb nicht manuell in jeden Aufruf kopiert werden.
+
+```php
+use Phore\AiHarness\AiContext;
+use Phore\AiHarness\PromptType\AiInstruction;
+use Phore\AiHarness\PromptType\DeveloperPrompt;
+
+$context = new AiContext(prompts: [
+    new DeveloperPrompt('Du unterstützt die Bearbeitung von Website-Inhalten.'),
+]);
+$analysis = $context->text('Analysiere die vorhandene Startseite.');
+$summary = $context->text([
+    new AiInstruction('Antworte für diesen Arbeitsschritt in genau einem Satz.'),
+    'Fasse die Analyse zusammen.',
+]);
+$details = $context->text('Erkläre die vorgeschlagenen Änderungen ausführlich.');
+```
+
+Die Ein-Satz-Regel gilt einschließlich möglicher Tool-Runden der zweiten
+Operation, aber nicht für die dritte. Eine als `DeveloperPrompt` angehängte
+Regel würde dagegen weitergelten. Temporäre Analysephasen, Ausgabeformate und
+Dateiauswahlen deshalb nicht in dauerhafte Regeln umwandeln. Ohne explizite
+Anwendungsanweisungen erhält ein neuer Root einmal `DefaultDeveloperPrompt`.
+
+### Skill-Katalog und geladene Inhalte
+
+`$context->skills()` beziehungsweise eine über `addToolSet()` registrierte
+`SkillCollection` liefert einen kompakten Developer-Katalog mit Namen,
+Beschreibungen und begrenzten Regeln für die Skill-Anwendung. Vollständige
+Skill-Bodies sind nicht Teil dieses Katalogs. Der unveränderte Katalog wird
+nicht erneut angehängt; nach einer Änderung der Collection folgt beim nächsten
+Aufruf einmal ein ersetzender Katalog als neue Developer-Nachricht.
+
+`options: ['initialLoad' => true]` lädt ausgewählte Bodies nur am Root als
+User-Kontext. Nach dem Start erfolgt das Laden über `skill_load`; dessen Inhalt bleibt ein
+`function_call_output` mit passender `call_id`. Es entsteht keine zusätzliche
+Developer-Nachricht mit dem Skill-Inhalt. Auch ein später hinzugefügter Skill
+wird im laufenden Gespräch über das Tool geladen.
+
+Der angewandte Katalogstand gehört zum Conversation-State. Export/Import,
+Checkpoints und geklonte Conversation-Zweige behalten diesen Stand zusammen
+mit dem jeweiligen Cursor. Das verhindert unveränderte Katalogkopien bei einer
+Fortsetzung; ein Rollback setzt die Collection selbst nicht zurück.
+
+Dies ist die eigene `SkillCollection`-Integration des Harness. OpenAIs native
+Shell-Skills stellen bereits den Katalog im User-Kontext bereit; dieser
+Integrationsweg ist nicht mit dem Developer-Katalog des Harness gleichzusetzen.
+Siehe die offiziellen Unterlagen zu
+[Skills](https://developers.openai.com/api/docs/guides/tools-skills#skills-in-the-user-prompt),
+[Function Calling](https://developers.openai.com/api/docs/guides/function-calling)
+und zur [Delegation an Tool-Inhalte](https://model-spec.openai.com/2026-10-29.html).
+
+### Migration bestehender Conversations
+
+Dauerhafte eigene `SystemPrompt`-Regeln auf `DeveloperPrompt` umstellen;
+temporäre Anweisungen als `AiInstruction` formulieren. Bestehende Conversations
+danach neu starten, damit die neue Rollen- und Kontextaufteilung von Anfang an
+gilt. State-Exporte verwenden Version 2; Version 1 wird nicht übernommen.
+
+Stabile Startnachrichten und Tool-Definitionen halten ein gemeinsames Präfix
+für Prompt-Caching geeignet. Das garantiert weder Cache-Hits noch kostenlose
+Kontext-Tokens. Top-Level-`instructions` werden ab GPT-6.2 uncached berechnet.
+Spätere dauerhafte Regeländerungen anhängen, statt bisherige Nachrichten
+umzuschreiben. Quellen:
+[Conversation state](https://developers.openai.com/api/docs/guides/conversation-state),
+[Keep the prefix unchanged](https://developers.openai.com/api/docs/guides/keep-prefix-unchanged)
+und [Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching).
+
 ## Chatbot über HTTP mit einer Response-ID
 
 `resumeFromResponseId()` setzt eine bereits konfigurierte Conversation
@@ -548,8 +632,11 @@ $responseId = $context->getResponseId();
 
 Null startet einen neuen Root. Die Methode übernimmt keine Checkpoints,
 löscht ausstehende Source-Prompts und prüft keinen Setup-Hash.
-Der Aufrufer muss die ID dem Benutzer oder Scope zuordnen. Für vollständigen
-State mit Checkpoints und Setup-Prüfung bleibt Export/Import vorgesehen.
+Vorbereitete Developer-Regeln werden nicht erneut angehängt; die ID setzt
+dieselben Regeln und denselben Skill-Katalog wie im bestehenden Gespräch
+voraus. Der Aufrufer muss die ID dem Benutzer oder Scope zuordnen. Für
+vollständigen State mit Checkpoints, Setup-Prüfung und während des Gesprächs
+veränderten Katalogen bleibt Export/Import vorgesehen.
 Die Provider-Aufbewahrung und das Context Window begrenzen die Fortsetzung.
 
 Der Harness verwendet die standardmäßige Speicherung der Responses bei
@@ -692,18 +779,19 @@ Rollback ohne vorhandenen Checkpoint wirft `LogicException`. Ein leerer Name
 ist ungültig. Ein Checkpoint vor dem ersten Aufruf kann den leeren
 Ausgangskontext wiederherstellen.
 
-**Rollback betrifft ausschließlich den Gesprächszeiger.** Bereits geschriebene
-Dateien, gesendete Nachrichten oder andere Tool-Nebenwirkungen werden
-nicht rückgängig gemacht. Ebenso bleiben vorbereiteter Prompt-/Tool-Stack,
+**Rollback betrifft den Gesprächszeiger und den zugehörigen Katalogstand.**
+Bereits geschriebene Dateien, gesendete Nachrichten oder andere Tool-Nebenwirkungen
+werden nicht rückgängig gemacht. Ebenso bleiben vorbereiteter Prompt-/Tool-Stack,
 Konfiguration und angefallene Token-/Kostenstatistiken erhalten. Ein
 Datei-Rollback oder eine fachliche Transaktion gehört in die Anwendung.
 
 ## State zwischen Sessions exportieren und importieren
 
-`exportState()` serialisiert nur den fortsetzbaren Conversation-Cursor und
-die Checkpoints plus Metadaten (`version`, `exportedAt`, `provider`,
-`setupHash`). Prompts, Tools, Client und Modell bleiben im Anwendungscode und
-werden beim nächsten Request wie gewohnt neu konstruiert.
+`exportState()` serialisiert den fortsetzbaren Conversation-Cursor, die
+Checkpoints und die jeweils angewandten Katalog-Fingerprints plus Metadaten
+(`version`, `exportedAt`, `provider`, `setupHash`). Prompts, Skill-Dateien,
+Tools, Client und Modell bleiben im Anwendungscode und werden beim nächsten
+Request wie gewohnt neu konstruiert. Die State-Version ist `2`.
 
 ```php
 $state = $context->exportState();
@@ -733,8 +821,8 @@ Für `CallbackTool`-Closures, die über Session-Grenzen resumiert werden sollen,
 ist ein expliziter stabiler Tool-Name sinnvoll; automatisch aus einer Closure
 abgeleitete Namen sind nicht als persistente Identität gedacht.
 
-Der JSON-State enthält keinen vollständigen Gesprächsinhalt, sondern nur
-Provider-IDs. Deren Lebensdauer ist providerabhängig. OpenAI dokumentiert für
+Der JSON-State enthält keinen vollständigen Gesprächsinhalt. Die Lebensdauer
+der enthaltenen Provider-IDs ist providerabhängig. OpenAI dokumentiert für
 gespeicherte Responses standardmäßig mindestens ungefähr 30 Tage
 Application-State-Retention. Danach beziehungsweise wenn der Provider den
 Response-Cursor nicht mehr kennt, schlägt erst der nächste AI-Aufruf mit der
@@ -801,10 +889,10 @@ gebunden. Ein anderes Modell kann pro Aufruf angegeben werden, soweit der
 Provider die Fortsetzung akzeptiert.
 
 Intern verkettet der Harness abgeschlossene Antworten über
-`previous_response_id`. Vorbereitete Daten-Prompts liegen danach in der
-Conversation-History; vorbereitete `SystemPrompt`- und `ToolType`-Items werden
-bei jedem Request erneut angehängt. Response-Verkettung ist weiterhin nicht
-gleichbedeutend mit Prompt-Caching.
+`previous_response_id`. Vorbereitete Daten- und Developer-Prompts bleiben in
+der Conversation-History; aufrufbezogene `AiInstruction`- und Legacy-
+`SystemPrompt`-Anweisungen sowie Tool-Definitionen werden erneut mitgegeben.
+Response-Verkettung ist weiterhin nicht gleichbedeutend mit Prompt-Caching.
 ### Automatische Context Compaction
 
 Compaction reduziert den bisherigen Modellkontext serverseitig, sobald der

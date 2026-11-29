@@ -12,6 +12,9 @@ use Phore\AiHarness\Logging\LogEvent;
 use Phore\AiHarness\Logging\LoggerInterface;
 use Phore\AiHarness\Logging\RunContext;
 use Phore\AiHarness\PhoreAi;
+use Phore\AiHarness\Client\OpenAI\OpenAiPromptTypeConverter;
+use Phore\AiHarness\PromptType\DeveloperPrompt;
+use Phore\AiHarness\PromptType\TextPrompt;
 use Phore\AiHarness\Skill\SkillCollection;
 use Phore\AiHarness\ToolType\RecoverableToolException;
 use PHPUnit\Framework\TestCase;
@@ -101,12 +104,25 @@ final class SkillCollectionTest extends TestCase
         $skills->add($this->root . '/*', options: ['initialLoad' => true]);
 
         self::assertCount(2, $skills->list());
-        self::assertStringContainsString('# pdf-tools', $skills->prompt()->text);
+        self::assertInstanceOf(DeveloperPrompt::class, $skills->prompt());
+        self::assertStringNotContainsString('# pdf-tools', $skills->prompt()->text);
+        self::assertStringNotContainsString('Instructions.', $skills->prompt()->text);
+        $initial = $skills->initialPrompts();
+        self::assertCount(2, $initial);
+        self::assertInstanceOf(TextPrompt::class, $initial[0]);
+        self::assertTrue($initial[0]->allowInstructions);
+        self::assertStringContainsString('# pdf-tools', $initial[0]->text);
+        $payload = (new OpenAiPromptTypeConverter())->convert([$skills->prompt(), ...$initial]);
+        self::assertSame(['developer', 'user'], array_column($payload['input'], 'role'));
+        self::assertStringNotContainsString('Instructions.', json_encode($payload['input'][0]));
+        self::assertStringContainsString('# pdf-tools', json_encode($payload['input'][1]));
+        self::assertArrayNotHasKey('instructions', $payload);
         self::assertTrue($skills->get('pdf-tools')->initialLoad);
 
         $separate = new SkillCollection();
         $separate->add($this->root . '/pdf-tools');
         self::assertFalse($separate->get('pdf-tools')->initialLoad);
+        self::assertSame([], $separate->initialPrompts());
 
         $directory = new SkillCollection();
         $directory->addDirectory($this->root, ['initialLoad' => true]);

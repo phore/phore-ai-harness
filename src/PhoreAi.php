@@ -27,7 +27,7 @@ use Phore\AiHarness\OutputFormat\TextOutput;
 use Phore\AiHarness\PromptType\ImagePrompt;
 use Phore\AiHarness\PromptType\MultiPrompt;
 use Phore\AiHarness\PromptType\PromptType;
-use Phore\AiHarness\PromptType\SystemPrompt;
+use Phore\AiHarness\PromptType\AiInstruction;
 use Phore\AiHarness\Result\DoResultType;
 use Phore\AiHarness\Result\ImageResultType;
 use Phore\AiHarness\ToolType\CallbackRoundLimitException;
@@ -294,6 +294,8 @@ final class PhoreAi
      * false result is a fachlicher Misserfolg of an otherwise valid task;
      * transport errors, task-contract errors and callback exceptions still
      * propagate unchanged.
+     * A completed response cursor remains available when local report decoding
+     * fails; an operation that fails before completion leaves no new cursor.
      *
      * When $throw is true, failures raise DoException. A custom class must extend
      * DoException and inherit its constructor unchanged so message, details and
@@ -311,11 +313,12 @@ final class PhoreAi
      */
     public function do(bool|string $throw = false): bool
     {
+        $this->lastResponseId = null;
         $exceptionClass = $this->resolveDoExceptionClass($throw);
         $instance = clone($this, [
             'prompts' => [
                 ...$this->prompts,
-                new SystemPrompt(
+                new AiInstruction(
                     'Execute the requested task completely. The final structured result reports whether the task itself succeeded. '
                     . 'Set success=true only when the requested work was completed. Set success=false for an ordinary fachlicher '
                     . 'Misserfolg after a valid attempt. Put a concise summary in message, substantial diagnostics or relevant text '
@@ -325,9 +328,13 @@ final class PhoreAi
             ],
         ]);
 
-        /** @var DoResultType $result */
-        $result = $instance->runCasted(DoResultType::class);
-        $this->lastResponseId = $instance->lastResponseId;
+        try {
+            /** @var DoResultType $result */
+            $result = $instance->runCasted(DoResultType::class);
+        } finally {
+            // Preserve completed provider state even when local decoding fails.
+            $this->lastResponseId = $instance->lastResponseId;
+        }
 
         if ($result->success) {
             return true;
@@ -345,7 +352,11 @@ final class PhoreAi
 
     private function runInternal(?RunContext $context = null): string
     {
-        $request = (new OpenAiPromptTypeConverter())->toAiRequest($this->model, $this->prompts);
+        $request = (new OpenAiPromptTypeConverter())->toAiRequest(
+            $this->model,
+            $this->prompts,
+            includeDefaultInstructions: $this->previousResponseId === null,
+        );
         if ($this->previousResponseId !== null) {
             $request = $request->withFollowUp($request->input, $this->previousResponseId);
         }
@@ -375,7 +386,11 @@ final class PhoreAi
             ]);
         }
 
-        $request = (new OpenAiPromptTypeConverter())->toAiRequest($instance->model, $instance->prompts);
+        $request = (new OpenAiPromptTypeConverter())->toAiRequest(
+            $instance->model,
+            $instance->prompts,
+            includeDefaultInstructions: $this->previousResponseId === null,
+        );
         if ($this->previousResponseId !== null) {
             $request = $request->withFollowUp($request->input, $this->previousResponseId);
         }
@@ -451,7 +466,11 @@ final class PhoreAi
             ->toJsonSchema(new JsonSchemaGeneratorOptions(JsonSchemaCompatibility::OpenAiStructuredOutput))
             ->toArray();
 
-        $request = (new OpenAiPromptTypeConverter())->toAiRequest($this->model, $this->prompts);
+        $request = (new OpenAiPromptTypeConverter())->toAiRequest(
+            $this->model,
+            $this->prompts,
+            includeDefaultInstructions: $this->previousResponseId === null,
+        );
         if ($this->previousResponseId !== null) {
             $request = $request->withFollowUp($request->input, $this->previousResponseId);
         }
@@ -502,13 +521,10 @@ final class PhoreAi
     private function resolveCallbackToolCalls(AiRequest $request, AiResponse $response, ?RunContext $context = null): AiResponse
     {
         $callbackTools = $this->callbackToolsByName();
-        if ($callbackTools === []) {
-            return $response;
-        }
 
         // Standardmäßig unbegrenzt; ein konfiguriertes Limit gilt auch für Korrekturen.
         for ($iteration = 0; ; $iteration++) {
-            if (!$this->hasCallbackCalls($response, $callbackTools)) {
+            if (!$this->hasCallbackCalls($response)) {
                 return $response;
             }
             if ($this->maxCallbackRounds !== null && $iteration >= $this->maxCallbackRounds) {
@@ -536,10 +552,10 @@ final class PhoreAi
         }
     }
 
-    private function hasCallbackCalls(AiResponse $response, array $callbackTools): bool
+    private function hasCallbackCalls(AiResponse $response): bool
     {
         foreach ($response->body['output'] ?? [] as $item) {
-            if (is_array($item) && ($item['type'] ?? null) === 'function_call' && isset($callbackTools[$item['name'] ?? ''])) {
+            if (is_array($item) && ($item['type'] ?? null) === 'function_call') {
                 return true;
             }
         }
@@ -573,18 +589,40 @@ final class PhoreAi
             return [];
         }
 
-        $toolOutputs = [];
+        // Den gesamten Batch vor Seiteneffekten pruefen; keinen Function-Call verschlucken.
+        $calls = [];
+        $callIds = [];
         foreach ($output as $item) {
             if (!is_array($item) || ($item['type'] ?? null) !== 'function_call') {
                 continue;
             }
-            if (!isset($item['name'], $item['call_id'], $item['arguments']) || !is_string($item['name']) || !is_string($item['call_id']) || !is_string($item['arguments'])) {
-                continue;
+            if (!isset($item['name'], $item['call_id'], $item['arguments'])
+                || !is_string($item['name']) || trim($item['name']) === ''
+                || !is_string($item['call_id']) || trim($item['call_id']) === ''
+                || !is_string($item['arguments'])) {
+                throw new \RuntimeException('Provider function call requires a non-empty name, call_id and JSON arguments string.');
             }
             if (!isset($callbackTools[$item['name']])) {
-                continue;
+                throw new \RuntimeException('Unregistered callback tool ' . $item['name'] . ' for call_id ' . $item['call_id'] . '.');
             }
+            if (isset($callIds[$item['call_id']])) {
+                throw new \RuntimeException('Duplicate callback call_id ' . $item['call_id'] . ' for tool ' . $item['name'] . '.');
+            }
+            try {
+                $arguments = json_decode($item['arguments'], false, 512, JSON_THROW_ON_ERROR);
+            } catch (JsonException $error) {
+                throw new \RuntimeException('Invalid JSON arguments for tool ' . $item['name'] . ', call_id ' . $item['call_id'] . '.', 0, $error);
+            }
+            if (!$arguments instanceof \stdClass) {
+                throw new InvalidArgumentException('Callback arguments must be a JSON object for tool ' . $item['name'] . ', call_id ' . $item['call_id'] . '.');
+            }
+            $callIds[$item['call_id']] = true;
+            $calls[] = $item;
+        }
 
+        // Jeder validierte Aufruf erhaelt genau ein Ergebnis mit seiner eigenen call_id.
+        $toolOutputs = [];
+        foreach ($calls as $item) {
             $toolOutputs[] = [
                 'type' => 'function_call_output',
                 'call_id' => $item['call_id'],

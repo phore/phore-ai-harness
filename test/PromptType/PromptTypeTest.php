@@ -3,7 +3,10 @@
 declare(strict_types=1);
 
 use Phore\AiHarness\PromptType\AudioPrompt;
+use Phore\AiHarness\PromptType\AiInstruction;
+use Phore\AiHarness\PromptType\DefaultDeveloperPrompt;
 use Phore\AiHarness\PromptType\DefaultSystemPrompt;
+use Phore\AiHarness\PromptType\DeveloperPrompt;
 use Phore\AiHarness\PromptType\FilePrompt;
 use Phore\AiHarness\PromptType\ImagePrompt;
 use Phore\AiHarness\PromptType\StructPrompt;
@@ -65,6 +68,33 @@ final class PromptTypeTest extends TestCase
             'instructions' => 'Translate later.',
             'contentFormat' => 'markdown',
         ], $prompt->toArray());
+    }
+
+    public function testDeveloperPromptFromFileAndRequestLocalInstructionAreDistinct(): void
+    {
+        $fileName = $this->createTempFile('Persistent application rules.');
+        try {
+            $prompt = DeveloperPrompt::fromFile($fileName);
+            self::assertSame('developer', $prompt->type());
+            self::assertSame([
+                'type' => 'developer',
+                'text' => 'Persistent application rules.',
+            ], $prompt->toArray());
+            self::assertSame(['type' => 'instruction', 'text' => 'Read-only for this operation.'],
+                (new AiInstruction('Read-only for this operation.'))->toArray());
+            self::assertSame(['type' => 'developer', 'text' => DefaultDeveloperPrompt::TEXT],
+                (new DefaultDeveloperPrompt())->toArray());
+        } finally {
+            unlink($fileName);
+        }
+    }
+
+    public function testDeveloperPromptFromMissingFileReportsThePath(): void
+    {
+        $fileName = sys_get_temp_dir() . '/missing-developer-' . bin2hex(random_bytes(8)) . '.md';
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage($fileName);
+        DeveloperPrompt::fromFile($fileName);
     }
 
     public function testSystemPrompt(): void

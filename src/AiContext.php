@@ -23,6 +23,9 @@ use Phore\AiHarness\OutputFormat\OutputFormat;
 use Phore\AiHarness\PromptType\EditableTextPrompt;
 use Phore\AiHarness\PromptType\PromptType;
 use Phore\AiHarness\PromptType\SystemPrompt;
+use Phore\AiHarness\PromptType\DefaultSystemPrompt;
+use Phore\AiHarness\PromptType\AiInstruction;
+use Phore\AiHarness\PromptType\DeveloperPrompt;
 use Phore\AiHarness\Skill\SkillCollection;
 use Phore\AiHarness\ToolType\AiToolSet;
 use Phore\AiHarness\ToolType\CallbackTool;
@@ -32,9 +35,10 @@ use Phore\AiHarness\ToolType\ToolType;
 /**
  * Explicit, process-local conversation cursor shared by the typed operations.
  *
- * Constructor prompts form the prepared context. Content prompts are sent when
- * a root conversation starts; tools and system prompts are attached to every
- * request so they remain available while following previous_response_id.
+ * Constructor prompts form the prepared context. DeveloperPrompt and source
+ * prompts are sent once at the root and retained through previous_response_id.
+ * Tools and AiInstruction are supplied on each applicable request. Skill
+ * catalog updates are appended only when the catalog changes.
  *
  * Cloning copies the cursor, prompt stack and checkpoints, not external service
  * state, callback closure state, files or provider caches. A context is not a
@@ -46,7 +50,7 @@ use Phore\AiHarness\ToolType\ToolType;
  */
 final class AiContext
 {
-    private const STATE_VERSION = 1;
+    private const STATE_VERSION = 2;
     private const STATE_PROVIDER = 'open_ai';
 
     use DoTrait;
@@ -70,10 +74,11 @@ final class AiContext
     private mixed $clientSelection = null;
     private ?string $responseId = null;
     private ?ConversationSigner $conversationSigner = null;
-    /** @var list<array{name: ?string, responseId: ?string}> */
+    /** @var list<array{name: ?string, responseId: ?string, skillCatalogHash: ?string}> */
     private array $checkpoints = [];
     private bool $running = false;
     private ?string $lastLoggedSkillCatalogHash = null;
+    private ?string $appliedSkillCatalogHash = null;
 
     /**
      * Prepare reusable prompt/tool context and common defaults without a request.
@@ -174,7 +179,11 @@ final class AiContext
                 static fn (array $checkpoint): bool => $checkpoint['name'] !== $name,
             ));
         }
-        $this->checkpoints[] = ['name' => $name, 'responseId' => $this->responseId];
+        $this->checkpoints[] = [
+            'name' => $name,
+            'responseId' => $this->responseId,
+            'skillCatalogHash' => $this->appliedSkillCatalogHash,
+        ];
 
         return $this;
     }
@@ -182,7 +191,7 @@ final class AiContext
     /**
      * Restore a named checkpoint, or the most recently set marker when omitted.
      * Markers are not consumed; repeated rollback restores the same position.
-     * This restores only the response cursor, never files, prompt/tool defaults,
+     * This restores the response cursor and applied catalog fingerprint, never files, prompt/tool defaults,
      * accrued usage/costs or external effects. The next request forms a branch.
      *
      * @return $this
@@ -200,6 +209,7 @@ final class AiContext
             $checkpoint = $this->checkpoints[$index];
             if ($name === null || $checkpoint['name'] === $name) {
                 $this->responseId = $checkpoint['responseId'];
+                $this->appliedSkillCatalogHash = $checkpoint['skillCatalogHash'];
 
                 return $this;
             }
@@ -271,7 +281,10 @@ final class AiContext
      *
      * When signing is configured, signature, lifetime and binding are verified
      * before any state changes. Otherwise the caller must verify ownership.
-     * Null starts a new root. Rebuild the matching prompt/tool configuration.
+     * Null starts a new root. Rebuild the identical prompt/tool configuration,
+     * including the skill catalog already applied at this cursor. The initial
+     * DeveloperPrompt rules must exist in that response history. Use exportState()
+     * and importState() to preserve a mutable catalog fingerprint across requests.
      * Unlike importState(), this does not verify a setup hash or restore
      * checkpoints. Existing checkpoints and queued source prompts are cleared
      * on success. No provider call is made.
@@ -299,7 +312,9 @@ final class AiContext
             }
         }
 
+        $catalogHash = $responseId === null ? null : $this->skillCatalogHash();
         $this->responseId = $responseId;
+        $this->appliedSkillCatalogHash = $catalogHash;
         $this->checkpoints = [];
         $this->pendingPrompts = [];
 
@@ -432,7 +447,7 @@ final class AiContext
      * @return $this
      * @throws LogicException If a conversation has already been initialized.
      * @throws InvalidArgumentException For invalid options or duplicate context items.
-     * @example $context->configurePrepared(new SystemPrompt('Project rules'), ['model' => 'gpt-5-mini']);
+     * @example $context->configurePrepared(new DeveloperPrompt('Project rules'), ['model' => 'gpt-5-mini']);
      * @see AiOptions::fromArray()
      * @see withPrepared()
      */
@@ -547,7 +562,8 @@ final class AiContext
      * The export intentionally contains no prompt, tool, client or model
      * configuration. The application rebuilds those from code before import.
      * A setup hash protects against resuming with changed prepared prompts/tools.
-     * Checkpoints are included because they are provider response cursors too.
+     * The applied skill catalog fingerprint and checkpoint fingerprints travel
+     * with their provider cursors, so pending catalog updates are not lost.
      *
      * With signing configured, the complete JSON state is authenticated.
      *
@@ -569,6 +585,7 @@ final class AiContext
             'setupHash' => $this->setupHash(),
             'state' => [
                 'responseId' => $this->responseId,
+                'skillCatalogHash' => $this->appliedSkillCatalogHash,
                 'checkpoints' => $this->checkpoints,
             ],
         ]);
@@ -634,6 +651,7 @@ final class AiContext
         }
 
         $this->responseId = $decoded['state']['responseId'];
+        $this->appliedSkillCatalogHash = $decoded['state']['skillCatalogHash'];
         $this->checkpoints = $decoded['state']['checkpoints'];
 
         return $this;
@@ -658,6 +676,7 @@ final class AiContext
         $this->assertIdle();
         $this->running = true;
         $ai = null;
+        $skillCatalogHash = null;
 
         try {
             // Aufrufoptionen bleiben lokal; ein laufender Kontext behaelt seinen Client.
@@ -684,15 +703,21 @@ final class AiContext
                 $this->clientSelection = $selection;
             }
 
-            // Daten-Prompts werden beim Root geladen; Tools/Systemprompts bleiben request-lokal aktiv.
-            $items = $this->withContextItems($items);
+            // Dauerhafte Regeln/Daten liegen in der History, lokale Regeln gelten pro Aufruf.
+            $skillCatalogHash = $this->skillCatalogHash();
+            $items = $this->withContextItems($items, $skillCatalogHash);
             $skillSet = $this->getToolSet(SkillCollection::class);
             if ($skillSet !== null) {
                 $catalog = $skillSet->list();
                 $hash = hash('sha256', Toolkit::jsonEncode($catalog));
                 $announce = ($effective['debug_log'] ?? false) !== false
                     && $hash !== $this->lastLoggedSkillCatalogHash;
-                $ai = $ai->withSkillCatalog($catalog, $announce);
+                $ai = $ai->withSkillCatalog(array_map(
+                    fn (array $skill): array => array_replace($skill, [
+                        'initialLoad' => $this->responseId === null && $skill['initialLoad'],
+                    ]),
+                    $catalog,
+                ), $announce);
                 if ($announce) {
                     $this->lastLoggedSkillCatalogHash = $hash;
                 }
@@ -708,6 +733,7 @@ final class AiContext
             // Auch bei anschliessenden lokalen Decode-Fehlern bleibt dieser erhalten.
             if ($ai !== null && $ai->getLastResponseId() !== null) {
                 $this->responseId = $ai->getLastResponseId();
+                $this->appliedSkillCatalogHash = $skillCatalogHash;
                 $this->pendingPrompts = [];
             }
             $this->running = false;
@@ -765,21 +791,26 @@ final class AiContext
      * @param list<PromptType|ToolType> $items
      * @return list<PromptType|ToolType>
      */
-    private function withContextItems(array $items): array
+    private function withContextItems(array $items, ?string $skillCatalogHash): array
     {
         $contextItems = $this->responseId === null
             ? $this->prompts
             : array_values(array_filter(
                 $this->prompts,
                 static fn (PromptType|ToolType $item): bool => $item instanceof ToolType || $item instanceof SystemPrompt
+                    || $item instanceof AiInstruction || $item instanceof DefaultSystemPrompt
                     || $item instanceof EditableTextPrompt,
             ));
 
-        // AiToolSet verwaltet die stabilen CallbackTools. Nur der Skill-Katalog
-        // wird bei jeder Anfrage als aktueller SystemPrompt ergänzt.
+        // Katalog nur initial oder als gezieltes Update senden; Skill-Bodies nie hochstufen.
         $skillSet = $this->getToolSet(SkillCollection::class);
         if ($skillSet !== null) {
-            $contextItems[] = $skillSet->prompt();
+            if ($this->responseId === null || $skillCatalogHash !== $this->appliedSkillCatalogHash) {
+                $contextItems = [$skillSet->prompt(), ...$contextItems];
+            }
+            if ($this->responseId === null) {
+                $contextItems = [...$contextItems, ...$skillSet->initialPrompts()];
+            }
         }
 
         // Pro Anfrage alle aktiven Editierziele sammeln und genau einen Satz
@@ -837,7 +868,8 @@ final class AiContext
      *   setupHash: string,
      *   state: array{
      *     responseId: ?string,
-     *     checkpoints: list<array{name: ?string, responseId: ?string}>
+     *     skillCatalogHash: ?string,
+     *     checkpoints: list<array{name: ?string, responseId: ?string, skillCatalogHash: ?string}>
      *   }
      * }
      */
@@ -884,6 +916,14 @@ final class AiContext
             throw new ResumeStateException('AI context state checkpoints must be a list.');
         }
 
+        $catalogHash = $payload['skillCatalogHash'] ?? null;
+        if ($decoded['version'] === self::STATE_VERSION && !array_key_exists('skillCatalogHash', $payload)) {
+            throw new ResumeStateException('AI context state payload requires skillCatalogHash.');
+        }
+        if ($catalogHash !== null && (!is_string($catalogHash) || preg_match('/^[a-f0-9]{64}$/', $catalogHash) !== 1)) {
+            throw new ResumeStateException('AI context state skillCatalogHash must be a SHA-256 hash or null.');
+        }
+
         $checkpoints = [];
         foreach ($payload['checkpoints'] as $checkpoint) {
             if (
@@ -901,7 +941,14 @@ final class AiContext
             if ($responseId !== null && (!is_string($responseId) || trim($responseId) === '')) {
                 throw new ResumeStateException('AI context checkpoint responseId must be a non-empty string or null.');
             }
-            $checkpoints[] = ['name' => $name, 'responseId' => $responseId];
+            $checkpointHash = $checkpoint['skillCatalogHash'] ?? null;
+            if ($decoded['version'] === self::STATE_VERSION && !array_key_exists('skillCatalogHash', $checkpoint)) {
+                throw new ResumeStateException('AI context checkpoint requires skillCatalogHash.');
+            }
+            if ($checkpointHash !== null && (!is_string($checkpointHash) || preg_match('/^[a-f0-9]{64}$/', $checkpointHash) !== 1)) {
+                throw new ResumeStateException('AI context checkpoint skillCatalogHash must be a SHA-256 hash or null.');
+            }
+            $checkpoints[] = ['name' => $name, 'responseId' => $responseId, 'skillCatalogHash' => $checkpointHash];
         }
 
         return [
@@ -911,9 +958,17 @@ final class AiContext
             'setupHash' => $decoded['setupHash'],
             'state' => [
                 'responseId' => $payload['responseId'],
+                'skillCatalogHash' => $catalogHash,
                 'checkpoints' => $checkpoints,
             ],
         ];
+    }
+
+    private function skillCatalogHash(): ?string
+    {
+        $skills = $this->getToolSet(SkillCollection::class);
+
+        return $skills === null ? null : hash('sha256', $skills->prompt()->text);
     }
 
     private function setupHash(): string
@@ -942,6 +997,7 @@ final class AiContext
     {
         if ($options->onMismatch === ResumeOptions::ON_MISMATCH_RESTART) {
             $this->responseId = null;
+            $this->appliedSkillCatalogHash = null;
             $this->checkpoints = [];
 
             return $this;

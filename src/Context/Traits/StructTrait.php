@@ -12,7 +12,7 @@ use Phore\AiHarness\Patch\StructPatchPrompt;
 use Phore\AiHarness\Patch\StructSchemaValidator;
 use Phore\AiHarness\PhoreAi;
 use Phore\AiHarness\PromptType\PromptType;
-use Phore\AiHarness\PromptType\SystemPrompt;
+use Phore\AiHarness\PromptType\AiInstruction;
 use Phore\AiHarness\PromptType\TextPrompt;
 use Phore\AiHarness\ToolType\ToolType;
 use Phore\JsonPatch\JsonPatchApplier;
@@ -83,7 +83,7 @@ trait StructTrait
             ? (new StableArrayView($options['identity_pointers'] ?? []))->encode($snapshot)
             : $snapshot;
         JsonPatchApplier::checkDocument($view, $policy);
-        $items[] = new SystemPrompt(StructPatchPrompt::instructions($addressing, $policy, $view));
+        $items[] = new AiInstruction(StructPatchPrompt::instructions($addressing, $policy, $view));
         $items[] = new TextPrompt(JsonValue::encode([
             'target' => $view, 'target_schema' => $schema, 'expected_hash' => $hash,
         ]));

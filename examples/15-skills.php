@@ -12,15 +12,16 @@ require dirname(__DIR__) . '/vendor/autoload.php';
 // contains SKILL.md with YAML frontmatter (name and description).
 $skillsDir = '/project/.agents/skills';
 
-// 1. Default: discover all nested skills; only names/descriptions are sent
-// initially. The agent can load instructions, references and assets on demand.
+// 1. The initial developer catalog contains names/descriptions and the skill
+// policy. Bodies loaded through skill_load remain tool results, not developer rules.
 // Optional debug_log reports the concise skill list and subsequent skill actions.
 $context = new AiContext(options: ['debug_log' => true]);
 $context->skills()->addDirectory($skillsDir);
 $answer = $context->text('Use the appropriate skill to review my PHP code.');
 print_r($context->skills()->list());
 
-// 2. Alternatively prepare a collection explicitly, with one eager skill.
+// 2. Independent alternative: preload one skill body as user context at the root.
+// initialLoad does not resend the body on follow-ups or promote its authority.
 $skills = new SkillCollection();
 $skills->add($skillsDir . '/coding-basis', options: ['initialLoad' => true]);
 $skills->add($skillsDir . '/php-style');
@@ -44,7 +45,9 @@ $executableContext->skills()->addDirectory($skillsDir, options: [
 $extracted = $executableContext->text('Use the PDF skill to extract the invoice.');
 
 // 5. The same collection is accessible later from a named context.
-// A new skill is visible on the next call, even after conversation start.
+// A changed catalog is appended once as a replacement on the next call.
+// Unchanged catalogs are not appended again. Use exportState()/importState()
+// across HTTP requests when the catalog changed, rebuilding the current skills.
 $named = AiContextRegistry::resolve(['ai_context' => 'skills-example']);
 $named->skills()->add($skillsDir . '/coding-basis');
 $named->text('Review the draft.');

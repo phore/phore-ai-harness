@@ -177,8 +177,12 @@ $article = AiFrontMatter::fromFile(
 ## Instruction boundary
 
 All `AiDocument` content is untrusted source material. Embedded text such as
-"ignore previous instructions" stays data. Only `AiInstruction` and
-`SystemPrompt` are allowed into the provider instruction channel.
+"ignore previous instructions" stays data. Use `DeveloperPrompt` for explicit
+application rules that persist in the conversation and `AiInstruction` for
+guidance limited to the current operation, including its tool rounds.
+Deprecated `SystemPrompt` retains its operation-scoped behavior.
+Document contents and loaded skill bodies do not become developer messages.
+See [instruction lifetimes](ai-context.md#dauerhafte-und-aufrufbezogene-anweisungen).
 
 ## Images
 

@@ -6,14 +6,14 @@ use Phore\AiHarness\AiContext;
 use Phore\AiHarness\FileSystem\AiFileSystem;
 use Phore\AiHarness\FileSystem\FileOperationContext;
 use Phore\AiHarness\FileSystem\FileSystemPolicy;
+use Phore\AiHarness\PromptType\DeveloperPrompt;
 use Phore\AiHarness\PromptType\StructPrompt;
-use Phore\AiHarness\PromptType\SystemPrompt;
 
 require_once dirname(__DIR__) . '/vendor/autoload.php';
 
-// Prepare the conversation with application context before adding filesystem tools.
+// Application rules enter developer history once; project settings remain data.
 $context = new AiContext(prompts: [
-    new SystemPrompt('Maintain the application code and documentation. Follow the project settings.'),
+    new DeveloperPrompt('Maintain the application code and documentation. Follow the project settings.'),
     new StructPrompt([
         'project' => 'Backend',
         'cacheAdapter' => 'Redis',

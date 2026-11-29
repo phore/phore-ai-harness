@@ -15,6 +15,9 @@ use Phore\AiHarness\Logging\ConsoleLogger;
 use Phore\AiHarness\Logging\LogEvent;
 use Phore\AiHarness\Logging\LoggerInterface;
 use Phore\AiHarness\PhoreAi;
+use Phore\AiHarness\PromptType\AiInstruction;
+use Phore\AiHarness\PromptType\DefaultDeveloperPrompt;
+use Phore\AiHarness\PromptType\DeveloperPrompt;
 use Phore\AiHarness\PromptType\EditableTextPrompt;
 use Phore\AiHarness\PromptType\TextPrompt;
 use Phore\AiHarness\ResumeOptions;
@@ -276,7 +279,7 @@ final class AiContextTest extends TestCase
         $context = $this->context(prompts: [new WebAccessTool()]);
         $context->setSigningKey('fixture-token', ['site' => 1]);
         self::assertSame($context, $context->configurePrepared(
-            new \Phore\AiHarness\PromptType\SystemPrompt('Project configuration'),
+            new DeveloperPrompt('Project configuration'),
             ['model' => 'gpt-5-nano', 'reasoning' => ['effort' => 'medium']],
             [WebAccessTool::class],
         ));
@@ -329,13 +332,14 @@ final class AiContextTest extends TestCase
 
         $json = $context->exportState();
         $export = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
-        self::assertSame(1, $export['version']);
+        self::assertSame(2, $export['version']);
         self::assertSame('open_ai', $export['provider']);
         self::assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $export['setupHash']);
         self::assertNotEmpty($export['exportedAt']);
         self::assertSame($latestResponse, $export['state']['responseId']);
+        self::assertNull($export['state']['skillCatalogHash']);
         self::assertSame(
-            [['name' => 'prepared', 'responseId' => $checkpointResponse]],
+            [['name' => 'prepared', 'responseId' => $checkpointResponse, 'skillCatalogHash' => null]],
             $export['state']['checkpoints'],
         );
         self::assertStringNotContainsString('Stable session prompt.', $json);
@@ -346,6 +350,31 @@ final class AiContextTest extends TestCase
         self::assertSame($latestResponse, $restored->getResponseId());
         $restored->rollback('prepared');
         self::assertSame($checkpointResponse, $restored->getResponseId());
+    }
+
+    public function testVersionOneStateRequiresAnExplicitNewConversation(): void
+    {
+        $context = $this->context();
+        $context->text('Existing conversation.');
+        $responseId = $context->getResponseId();
+        $legacy = json_decode($context->exportState(), true, 512, JSON_THROW_ON_ERROR);
+        $legacy['version'] = 1;
+        unset($legacy['state']['skillCatalogHash']);
+        $state = json_encode($legacy, JSON_THROW_ON_ERROR);
+
+        try {
+            $context->importState($state);
+            self::fail('Version-one state cannot preserve developer rules and skill catalog state.');
+        } catch (ResumeStateException $error) {
+            self::assertStringContainsString('Unsupported AI context state version: 1', $error->getMessage());
+            self::assertSame($responseId, $context->getResponseId());
+        }
+
+        $context->importState($state, new ResumeOptions(onMismatch: ResumeOptions::ON_MISMATCH_RESTART));
+        self::assertNull($context->getResponseId());
+        $context->text('Start a new conversation.');
+        self::assertArrayNotHasKey('previous_response_id', $this->lastRequest());
+        self::assertSame('developer', $this->lastRequest()['input'][0]['role']);
     }
 
     public function testImportStateRejectsChangedSetupAndProviderByDefault(): void
@@ -642,6 +671,170 @@ final class AiContextTest extends TestCase
         self::assertSame($first, $context->getResponseId());
         $this->expectException(\LogicException::class);
         (new AiContext())->rollback();
+    }
+
+    public function testDeveloperRulesAndOperationInstructionsAcrossCallbacksAndResume(): void
+    {
+        $requests = [];
+        $setup = [
+            new DeveloperPrompt('Persistent application rule marker.'),
+            new AiInstruction('Prepared operation rule marker.'),
+            new CallbackTool(
+                static function (string $question) use (&$requests): string {
+                    $requests[] = get_last_ai_response()->body['fixture_request'];
+                    return 'Use the approved variant.';
+                },
+                'ask_user_question',
+            ),
+        ];
+        $context = $this->context('ask', $setup);
+        $context->text(['First task.', new AiInstruction('Only the first operation marker.')]);
+        self::assertSame('developer', $requests[0]['input'][0]['role']);
+        self::assertSame('Persistent application rule marker.', $requests[0]['input'][0]['content'][0]['text']);
+        self::assertSame("Prepared operation rule marker.\n\nOnly the first operation marker.", $requests[0]['instructions']);
+
+        // Die Callback-Fortsetzung sendet nur das Ergebnis, aber dieselben lokalen Regeln.
+        $followUp = $this->lastRequest();
+        self::assertSame('function_call_output', $followUp['input'][0]['type']);
+        self::assertSame('ask', $followUp['input'][0]['call_id']);
+        self::assertSame($requests[0]['instructions'], $followUp['instructions']);
+        self::assertStringNotContainsString('Persistent application rule marker.', json_encode($followUp));
+        self::assertContains('ask_user_question', array_column($followUp['tools'], 'name'));
+
+        $context->struct('Second operation.', ContextValue::class);
+        self::assertStringContainsString('Prepared operation rule marker.', $requests[1]['instructions']);
+        self::assertStringNotContainsString('Only the first operation marker.', json_encode($requests[1]));
+        self::assertStringNotContainsString('Persistent application rule marker.', json_encode($requests[1]));
+
+        // Ein neu konfigurierter Consumer setzt mit passendem Setup dieselbe History fort.
+        $responseId = $context->getResponseId();
+        $resumed = $this->context('ask', $setup)->resumeFromResponseId($responseId);
+        $resumed->text('Resumed operation.');
+        self::assertSame($responseId, $requests[2]['previous_response_id']);
+        self::assertSame('Prepared operation rule marker.', $requests[2]['instructions']);
+        self::assertStringNotContainsString('Persistent application rule marker.', json_encode($requests[2]));
+        self::assertStringNotContainsString('Only the first operation marker.', json_encode($requests[2]));
+    }
+
+    public function testDefaultDeveloperPromptIsNotRepeatedAfterCallbacksOrOnLaterOperations(): void
+    {
+        $requests = [];
+        $context = $this->context('ask', [new CallbackTool(
+            static function (string $question) use (&$requests): string {
+                $requests[] = get_last_ai_response()->body['fixture_request'];
+                return 'Proceed.';
+            },
+            'ask_user_question',
+        )]);
+        $context->text('First task.');
+        self::assertSame('developer', $requests[0]['input'][0]['role']);
+        self::assertSame(DefaultDeveloperPrompt::TEXT, $requests[0]['input'][0]['content'][0]['text']);
+        self::assertArrayNotHasKey('instructions', $requests[0]);
+        self::assertNotContains('developer', array_column($this->lastRequest()['input'], 'role'));
+        self::assertArrayNotHasKey('instructions', $this->lastRequest());
+
+        $context->text('Second task.');
+        self::assertSame(['user'], array_column($requests[1]['input'], 'role'));
+        self::assertArrayNotHasKey('instructions', $requests[1]);
+    }
+
+    public function testExplicitDeveloperUpdateIsAppendedOnlyAtItsOwnTurn(): void
+    {
+        $context = $this->context(prompts: [new DeveloperPrompt('Original application rules.')]);
+        $context->text('Start.');
+        $responseId = $context->getResponseId();
+        $context->text([new DeveloperPrompt('Updated application rule.'), 'Continue.']);
+        $updated = $this->lastRequest();
+        self::assertSame($responseId, $updated['previous_response_id']);
+        self::assertSame(['developer', 'user'], array_column($updated['input'], 'role'));
+        self::assertSame('Updated application rule.', $updated['input'][0]['content'][0]['text']);
+        self::assertStringNotContainsString('Original application rules.', json_encode($updated['input']));
+
+        $context->text('Continue again.');
+        self::assertSame(['user'], array_column($this->lastRequest()['input'], 'role'));
+    }
+
+    public function testSkillCatalogAndInitialBodiesFollowConversationStateAndCheckpoints(): void
+    {
+        $directory = sys_get_temp_dir() . '/context-skills-' . bin2hex(random_bytes(8));
+        mkdir($directory . '/alpha', 0700, true);
+        file_put_contents($directory . '/alpha/SKILL.md',
+            "---\nname: alpha\ndescription: Alpha metadata\n---\n# Alpha body marker\n");
+        try {
+            $context = $this->context();
+            $skills = $context->skills()->add($directory . '/alpha', ['initialLoad' => true]);
+            $context->setCheckpoint('empty');
+            $context->text('First task.');
+            $first = $this->lastRequest();
+            self::assertSame(['developer', 'user'], array_column($first['input'], 'role'));
+            self::assertStringContainsString('alpha: Alpha metadata', json_encode($first['input'][0]));
+            self::assertStringNotContainsString('# Alpha body marker', json_encode($first['input'][0]));
+            self::assertStringContainsString('# Alpha body marker', json_encode($first['input'][1]));
+            self::assertSame(1, substr_count(json_encode($first['input']), '# Alpha body marker'));
+            self::assertArrayNotHasKey('instructions', $first);
+            $alphaState = json_decode($context->exportState(), true, 512, JSON_THROW_ON_ERROR);
+            $alphaHash = $alphaState['state']['skillCatalogHash'];
+            self::assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $alphaHash);
+            $context->setCheckpoint('alpha');
+
+            // Ohne Katalogaenderung bleiben nur der User-Turn und dieselben Tools uebrig.
+            $context->text('Second task.');
+            $second = $this->lastRequest();
+            self::assertSame(['user'], array_column($second['input'], 'role'));
+            self::assertStringNotContainsString('# Alpha body marker', json_encode($second));
+            self::assertStringNotContainsString('alpha: Alpha metadata', json_encode($second['input']));
+            self::assertSame($first['tools'], $second['tools']);
+
+            mkdir($directory . '/beta', 0700);
+            file_put_contents($directory . '/beta/SKILL.md',
+                "---\nname: beta\ndescription: Beta metadata\n---\n# Beta body marker\n");
+            $skills->add($directory . '/beta', ['initialLoad' => true]);
+            $context->text('Use the extended catalog.');
+            $updated = $this->lastRequest();
+            self::assertSame(['developer', 'user'], array_column($updated['input'], 'role'));
+            self::assertStringContainsString('alpha: Alpha metadata', json_encode($updated['input'][0]));
+            self::assertStringContainsString('beta: Beta metadata', json_encode($updated['input'][0]));
+            self::assertStringNotContainsString('# Alpha body marker', json_encode($updated));
+            self::assertStringNotContainsString('# Beta body marker', json_encode($updated));
+            self::assertContains('skill_load', array_column($updated['tools'], 'name'));
+
+            // Der Export traegt den aktuellen und den checkpoint-spezifischen Fingerprint.
+            $state = $context->exportState();
+            $decoded = json_decode($state, true, 512, JSON_THROW_ON_ERROR);
+            self::assertSame(2, $decoded['version']);
+            self::assertNotSame($alphaHash, $decoded['state']['skillCatalogHash']);
+            self::assertSame(null, $decoded['state']['checkpoints'][0]['skillCatalogHash']);
+            self::assertSame($alphaHash, $decoded['state']['checkpoints'][1]['skillCatalogHash']);
+            $restored = $this->context()->addToolSet($skills)->importState($state);
+            $restored->text('Continue restored state.');
+            self::assertSame(['user'], array_column($this->lastRequest()['input'], 'role'));
+            $restored->rollback('alpha')->text('Branch from the earlier catalog.');
+            self::assertStringContainsString('beta: Beta metadata', json_encode($this->lastRequest()['input'][0]));
+            self::assertStringNotContainsString('# Beta body marker', json_encode($this->lastRequest()));
+
+            // Raw-Resume setzt das dokumentierte passende Setup voraus und dupliziert es nicht.
+            $resumed = $this->context()->addToolSet($skills)->resumeFromResponseId($context->getResponseId());
+            $resumed->text('Resume matching setup.');
+            self::assertSame(['user'], array_column($this->lastRequest()['input'], 'role'));
+            $fork = clone $context;
+            $fork->text('Fork matching setup.');
+            self::assertSame(['user'], array_column($this->lastRequest()['input'], 'role'));
+
+            $context->rollback('empty')->text('Start another root.');
+            $root = $this->lastRequest();
+            self::assertArrayNotHasKey('previous_response_id', $root);
+            self::assertSame(['developer', 'user'], array_column($root['input'], 'role'));
+            self::assertSame(1, substr_count(json_encode($root['input'][1]), '# Alpha body marker'));
+            self::assertSame(1, substr_count(json_encode($root['input'][1]), '# Beta body marker'));
+        } finally {
+            foreach (['alpha', 'beta'] as $name) {
+                if (is_dir($directory . '/' . $name)) {
+                    unlink($directory . '/' . $name . '/SKILL.md');
+                    rmdir($directory . '/' . $name);
+                }
+            }
+            rmdir($directory);
+        }
     }
 
     public function testContextContentLoadsOnceWhileToolsRemainAvailable(): void

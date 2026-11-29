@@ -10,6 +10,8 @@ use Phore\AiHarness\Client\AiRequest;
 use Phore\AiHarness\Helper\Toolkit;
 use Phore\AiHarness\PromptType\AiInstruction;
 use Phore\AiHarness\PromptType\DefaultSystemPrompt;
+use Phore\AiHarness\PromptType\DefaultDeveloperPrompt;
+use Phore\AiHarness\PromptType\DeveloperPrompt;
 use Phore\AiHarness\PromptType\MultiPrompt;
 use Phore\AiHarness\PromptType\PromptType;
 use Phore\AiHarness\PromptType\SystemPrompt;
@@ -37,44 +39,61 @@ final readonly class OpenAiPromptTypeConverter
     /**
      * Converts one or more PromptTypes to AiRequest constructor fields.
      *
-     * SystemPrompt instances are collected into the OpenAI `instructions` field.
-     * All other prompts become one user message with OpenAI content sections.
+     * DeveloperPrompt instances become persistent developer input messages.
+     * AiInstruction and legacy SystemPrompt use request-local `instructions`.
+     * Source prompts become a user message; they are never promoted to rules.
+     * Disable the default when continuing an existing provider conversation.
      *
      * @param PromptType|iterable<PromptType> $prompts
+     * @param bool $includeDefaultInstructions Add fallback rules only for a new root.
      * @return array{input: string|array<int, array{role: string, content: array<int, array<string, mixed>>}>, instructions?: string}
      * @throws JsonException
+     * @throws InvalidArgumentException For unsupported or untrusted instruction types.
+     * @example $payload = $converter->convert([new DeveloperPrompt('Answer briefly.'), new TextPrompt('Hello')]);
+     * @see https://developers.openai.com/api/docs/guides/conversation-state
      */
-    public function convert(PromptType|iterable $prompts): array
+    public function convert(PromptType|iterable $prompts, bool $includeDefaultInstructions = true): array
     {
         $instructions = [];
+        $developerMessages = [];
         $contentPrompts = [];
 
         foreach ($this->normalizePrompts($prompts) as $prompt) {
+            if ($prompt instanceof DeveloperPrompt || $prompt instanceof DefaultDeveloperPrompt) {
+                $developerMessages[] = [
+                    'role' => 'developer',
+                    'content' => [['type' => 'input_text', 'text' => $prompt->text]],
+                ];
+                continue;
+            }
             if ($prompt instanceof SystemPrompt || $prompt instanceof DefaultSystemPrompt || $prompt instanceof AiInstruction) {
                 $instructions[] = $prompt->text;
                 continue;
             }
 
-            if ($prompt->type() === 'system') {
+            if (in_array($prompt->type(), ['system', 'developer', 'instruction'], true)) {
                 throw new InvalidArgumentException(
-                    'Only SystemPrompt and AiInstruction may use the provider instruction channel.'
+                    'Only explicit DeveloperPrompt, AiInstruction and legacy SystemPrompt types may provide application instructions.'
                 );
             }
 
             $contentPrompts[] = $prompt;
         }
 
-        if ($instructions === []) {
-            $instructions[] = DefaultSystemPrompt::TEXT;
+        // Der Default wird nur am Anfang angelegt, nicht erneut bei Fortsetzungen.
+        if ($instructions === [] && $developerMessages === [] && $includeDefaultInstructions) {
+            $developerMessages[] = [
+                'role' => 'developer',
+                'content' => [['type' => 'input_text', 'text' => DefaultDeveloperPrompt::TEXT]],
+            ];
         }
 
         $content = $this->contentConverter->convert($contentPrompts);
-        $payload = [
-            'input' => $content === [] ? '' : [[
-                'role' => 'user',
-                'content' => $content,
-            ]],
-        ];
+        $input = $developerMessages;
+        if ($content !== []) {
+            $input[] = ['role' => 'user', 'content' => $content];
+        }
+        $payload = ['input' => $input === [] ? '' : $input];
 
         if ($instructions !== []) {
             $payload['instructions'] = implode("\n\n", $instructions);
@@ -87,11 +106,17 @@ final readonly class OpenAiPromptTypeConverter
      * Creates an AiRequest from PromptTypes.
      *
      * @param PromptType|iterable<PromptType> $prompts
+     * @param string $model Provider model name.
+     * @param bool $includeDefaultInstructions False when using previous_response_id.
+     * @return AiRequest A request value object; no network request is made.
      * @throws JsonException
+     * @throws InvalidArgumentException For invalid prompt types.
+     * @example $request = $converter->toAiRequest('gpt-5-mini', new TextPrompt('Hello'));
+     * @see convert()
      */
-    public function toAiRequest(string $model, PromptType|iterable $prompts): AiRequest
+    public function toAiRequest(string $model, PromptType|iterable $prompts, bool $includeDefaultInstructions = true): AiRequest
     {
-        $payload = $this->convert($prompts);
+        $payload = $this->convert($prompts, $includeDefaultInstructions);
 
         return new AiRequest(
             model: $model,
