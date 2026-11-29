@@ -611,7 +611,7 @@ final class PhoreAi
             try {
                 $arguments = json_decode($item['arguments'], false, 512, JSON_THROW_ON_ERROR);
             } catch (JsonException $error) {
-                throw new \RuntimeException('Invalid JSON arguments for tool ' . $item['name'] . ', call_id ' . $item['call_id'] . '.', 0, $error);
+                throw new JsonException('Invalid JSON arguments for tool ' . $item['name'] . ', call_id ' . $item['call_id'] . '.', $error->getCode(), $error);
             }
             if (!$arguments instanceof \stdClass) {
                 throw new InvalidArgumentException('Callback arguments must be a JSON object for tool ' . $item['name'] . ', call_id ' . $item['call_id'] . '.');

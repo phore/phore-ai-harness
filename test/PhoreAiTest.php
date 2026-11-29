@@ -346,7 +346,7 @@ final class PhoreAiTest extends TestCase
             try {
                 $method->invoke($ai, $response, ['save_file' => $tool]);
                 self::fail('An invalid second call must reject the complete batch.');
-            } catch (RuntimeException | InvalidArgumentException $error) {
+            } catch (RuntimeException | InvalidArgumentException | JsonException $error) {
                 self::assertNotSame('', $error->getMessage());
                 self::assertSame(0, $executions);
             }
