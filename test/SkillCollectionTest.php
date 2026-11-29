@@ -13,6 +13,7 @@ use Phore\AiHarness\Logging\LoggerInterface;
 use Phore\AiHarness\Logging\RunContext;
 use Phore\AiHarness\PhoreAi;
 use Phore\AiHarness\Skill\SkillCollection;
+use Phore\AiHarness\ToolType\RecoverableToolException;
 use PHPUnit\Framework\TestCase;
 
 final class SkillCollectionTest extends TestCase
@@ -73,6 +74,25 @@ final class SkillCollectionTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('Execution is disabled');
         $pdf->exec('scripts/hello.php', ['ok']);
+    }
+
+    public function testMissingSkillFileIsRecoverableAndCanBeCorrected(): void
+    {
+        $skills = new SkillCollection();
+        $skills->add($this->root . '/pdf-tools');
+        $skill = $skills->get('pdf-tools');
+
+        try {
+            $skill->readFile('references/missing.md');
+            self::fail('A missing skill file must return a recoverable tool error.');
+        } catch (RecoverableToolException $error) {
+            self::assertStringContainsString(
+                'Skill file not found: ' . $this->root . '/pdf-tools/references/missing.md',
+                $error->getMessage(),
+            );
+        }
+
+        self::assertSame('Reference content', $skill->readFile('references/help.md')['content']);
     }
 
     public function testInitialLoadAndWildcardDiscovery(): void

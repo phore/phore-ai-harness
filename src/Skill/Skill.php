@@ -6,6 +6,7 @@ namespace Phore\AiHarness\Skill;
 
 use FilesystemIterator;
 use InvalidArgumentException;
+use Phore\AiHarness\ToolType\RecoverableToolException;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use RuntimeException;
@@ -282,7 +283,7 @@ final readonly class Skill
         }
         $file = realpath($this->directory . '/' . $path);
         if ($file === false || !is_file($file)) {
-            throw new RuntimeException('Skill file not found: ' . $this->directory . '/' . $path);
+            throw new RecoverableToolException('Skill file not found: ' . $this->directory . '/' . $path);
         }
         foreach ($groups as $group) {
             if (str_starts_with($file, $this->directory . '/' . $group . '/')) {
