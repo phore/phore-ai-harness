@@ -69,37 +69,75 @@ final class AiResponse
         return UsageInfoType::fromResponseBody($this->body);
     }
 
+    /**
+     * Return final assistant text without intermediate commentary.
+     *
+     * A non-empty output array is authoritative, even when a convenience
+     * output_text field contains an aggregate. Explicit final_answer messages
+     * take precedence over legacy messages without a phase. If no final_answer
+     * exists, only phase-less assistant messages are used. Missing roles are
+     * accepted for legacy responses; other roles and non-output_text content
+     * are excluded. Matching text blocks retain their original order.
+     *
+     * Commentary-only and tool-only turns return an empty string. The legacy
+     * convenience field is used only without a non-empty output array. The
+     * original body and streamEvents remain available unchanged for progress
+     * rendering and conversation handling. This method does not check response
+     * or message status; use isCompleted() separately to check response completion.
+     *
+     * @return string Final assistant text, legacy assistant text, or an empty string.
+     * @example $answer = $response->getOutputText();
+     * @see isCompleted()
+     * @see https://developers.openai.com/api/docs/guides/deployment-checklist
+     */
     public function getOutputText(): string
     {
-        if (isset($this->body['output_text']) && is_string($this->body['output_text'])) {
-            return $this->body['output_text'];
-        }
-
-        $text = '';
+        // Das Aggregat darf die Phasentrennung einer strukturierten Antwort nicht umgehen.
         $output = $this->body['output'] ?? null;
-        if (!is_array($output)) {
-            return $text;
+        if (!is_array($output) || $output === []) {
+            return is_string($this->body['output_text'] ?? null) ? $this->body['output_text'] : '';
         }
 
+        $finalText = '';
+        $legacyText = '';
+        $hasFinalAnswer = false;
         foreach ($output as $item) {
-            if (!is_array($item)) {
+            if (
+                !is_array($item)
+                || ($item['type'] ?? null) !== 'message'
+                || ($item['role'] ?? 'assistant') !== 'assistant'
+            ) {
                 continue;
+            }
+            $phase = $item['phase'] ?? null;
+            if ($phase !== null && $phase !== 'final_answer') {
+                continue;
+            }
+            // Auch ein leeres Final darf nicht durch aelteren Text ersetzt werden.
+            if ($phase === 'final_answer') {
+                $hasFinalAnswer = true;
             }
             $content = $item['content'] ?? null;
             if (!is_array($content)) {
                 continue;
             }
             foreach ($content as $contentItem) {
-                if (!is_array($contentItem)) {
+                if (
+                    !is_array($contentItem)
+                    || ($contentItem['type'] ?? null) !== 'output_text'
+                    || !is_string($contentItem['text'] ?? null)
+                ) {
                     continue;
                 }
-                if (isset($contentItem['text']) && is_string($contentItem['text'])) {
-                    $text .= $contentItem['text'];
+                if ($phase === 'final_answer') {
+                    $finalText .= $contentItem['text'];
+                } else {
+                    $legacyText .= $contentItem['text'];
                 }
             }
         }
 
-        return $text;
+        return $hasFinalAnswer ? $finalText : $legacyText;
     }
 
     public function getErrorMessage(): ?string

@@ -591,6 +591,10 @@ Der angewandte Katalogstand gehört zum Conversation-State. Export/Import,
 Checkpoints und geklonte Conversation-Zweige behalten diesen Stand zusammen
 mit dem jeweiligen Cursor. Das verhindert unveränderte Katalogkopien bei einer
 Fortsetzung; ein Rollback setzt die Collection selbst nicht zurück.
+Vor einem Import muss das vorbereitete Setup zum exportierten `setupHash`
+passen. Änderungen an dieser Konfiguration seit dem Export können einen
+Mismatch auslösen und einen bewussten Neustart erfordern. Die Speicherung des
+Katalogstands ersetzt keine Migration beliebiger älterer Konfigurationen.
 
 Dies ist die eigene `SkillCollection`-Integration des Harness. OpenAIs native
 Shell-Skills stellen bereits den Katalog im User-Kontext bereit; dieser
@@ -600,6 +604,73 @@ Siehe die offiziellen Unterlagen zu
 [Function Calling](https://developers.openai.com/api/docs/guides/function-calling)
 und zur [Delegation an Tool-Inhalte](https://model-spec.openai.com/2026-10-29.html).
 
+### Skill-Ressourcen seitenweise lesen
+
+`skill_read_reference` und `skill_read_asset` liefern bei der vorgesehenen
+Standardgröße höchstens 32 KiB Quelldaten. Damit gelangt bei einer großen
+Ressource zunächst nur die erste Seite in den Kontext. Das Modell kann gezielt
+weiterlesen; wenn eine Referenz vollständig befolgt werden muss, sind alle
+benötigten Seiten zu lesen. Die vollständige `SKILL.md` aus `skill_load` oder
+`initialLoad` wird nicht durch diese Seitengrenze gekürzt.
+
+| Feld | Vertrag |
+| --- | --- |
+| `offset` | Start ab Byte 0; bei Text muss der Offset auf einer UTF-8-Zeichengrenze liegen. |
+| `maxBytes` | Standardgröße 32768; zulässig sind 4 bis 65536 Quelldaten-Bytes. |
+| `path`, `encoding`, `content` | Relativer Ressourcenpfad, `utf-8` oder `base64`, Inhalt dieser Seite. |
+| `totalBytes` | Größe der gesamten Ressource vor einer Base64-Kodierung. |
+| `nextOffset` | Startbyte der nächsten Seite; `null` bedeutet Dateiende. |
+
+Das strikte Function-Tool-Schema verlangt alle vier Eingabeparameter `skill`,
+`path`, `offset` und `maxBytes`. Der erste Aufruf verwendet `offset: 0` und
+`maxBytes: 32768`, sofern keine andere Seitengröße benötigt wird. Die Defaults
+der PHP-Callbacks machen diese Parameter im OpenAI-Schema nicht optional.
+
+UTF-8-Seiten enden an einer vollständigen Zeichengrenze und können daher bis
+zu drei Bytes kürzer ausfallen. Binärseiten werden unabhängig Base64-kodiert:
+zum Zusammensetzen jede Seite einzeln dekodieren und danach die Rohbytes
+verketten. Offsets beziehen sich immer auf die Quelldaten. Die JSON-Hülle und
+die Base64-Vergrößerung kommen hinzu; die Seitengröße ist kein Tokenlimit.
+Die Datei muss weiterhin insgesamt in das bestehende Limit von 1 MiB passen.
+
+Die direkte PHP-API bleibt abwärtskompatibel:
+`Skill::readFile($path)` liefert die vollständige Ressource mit genau den drei
+Feldern `path`, `encoding`, `content`. Erst ein explizites `maxBytes` oder ein
+Offset größer 0 ergänzt die Bereichsmetadaten. Bei `maxBytes: null` wird der
+Rest ab `offset` gelesen. Ein Offset am Dateiende ist erlaubt und liefert eine
+leere Seite; negative oder zu große Offsets, unzulässige Seitengrößen und
+Offsets innerhalb eines UTF-8-Zeichens lösen `InvalidArgumentException` aus.
+Die Lesetools melden ungültige Bereiche als korrigierbare Tool-Fehler zurück.
+
+### Endantwort und Tool-Rückgabeformat
+
+`AiResponse::getOutputText()` ist auf das Ergebnis ausgerichtet: Enthält
+`output` Assistant-Nachrichten mit `phase: final_answer`, verwendet der
+Getter nur deren `output_text`-Blöcke. Ohne explizite Endantwort verwendet er
+Assistant-Nachrichten ohne Phase, einschließlich älterer Antworten ohne
+`role`-Feld. Commentary, Reasoning, Tool-Items und andere Content-Typen werden
+nicht als Ergebnistext ausgegeben. Auch eine leere explizite Endantwort wird
+nicht durch älteren Text ersetzt. Das Top-Level-Feld `output_text` ist nur ein
+Fallback, wenn kein nichtleeres strukturiertes Output-Array vorliegt.
+
+Das verhindert beispielsweise, dass eine Zwischenmeldung vor einem finalen
+JSON-Objekt dessen Dekodierung beschädigt. Diese Auswahl ist der lokale
+Ergebnisvertrag des Harness; der Getter prüft nicht den Completion-Status.
+`body` und `streamEvents` bleiben unverändert. Fortschritt kann daraus angezeigt
+werden, während die verkettete Provider-History ihre Nachrichten und Phasen
+behält. OpenAI beschreibt die Unterscheidung und das unveränderte Weiterreichen
+der Phase in der [Deployment-Checkliste](https://developers.openai.com/api/docs/guides/deployment-checklist).
+
+Bei PHP-Callbacks bleibt ein `string` unveränderter Text. Das gilt sowohl für
+Markdown aus `skill_load` als auch für bereits JSON-kodierten Text aus
+`skill_list`. Gewöhnliche Arrays und Objekte werden dagegen JSON-kodiert;
+`MultiPrompt`, `AiImage` und `ImagePrompt` liefern ihre unterstützten multimodalen
+Content-Arrays. Die Toolbeschreibung benennt diese Formate und behält fachliche
+Rückgabebeschreibungen sowie strukturierte Schemas bei. OpenAI erlaubt
+Text- und JSON-Inhalte als
+[Function-Call-Ergebnisse](https://developers.openai.com/api/docs/guides/function-calling);
+entscheidend bleiben das tatsächliche Format und die passende `call_id`.
+
 ### Migration bestehender Conversations
 
 Dauerhafte eigene `SystemPrompt`-Regeln auf `DeveloperPrompt` umstellen;
@@ -607,9 +678,12 @@ temporäre Anweisungen als `AiInstruction` formulieren. Bestehende Conversations
 danach neu starten, damit die neue Rollen- und Kontextaufteilung von Anfang an
 gilt. State-Exporte verwenden Version 2; Version 1 wird nicht übernommen.
 
-Stabile Startnachrichten und Tool-Definitionen halten ein gemeinsames Präfix
-für Prompt-Caching geeignet. Das garantiert weder Cache-Hits noch kostenlose
-Kontext-Tokens. Top-Level-`instructions` werden ab GPT-6.2 uncached berechnet.
+Stabile Startnachrichten und Tool-Definitionen in gleichbleibender Reihenfolge
+begünstigen ein wiederverwendbares Präfix. Auch `text.format`,
+`reasoning.effort` und vor GPT-6.2 Top-Level-`instructions` können es verändern.
+Response-Verkettung allein garantiert deshalb weder Cache-Hits noch erhaltenes
+Reasoning bei beliebigen Konfigurationswechseln. Top-Level-`instructions`
+werden ab GPT-6.2 uncached berechnet.
 Spätere dauerhafte Regeländerungen anhängen, statt bisherige Nachrichten
 umzuschreiben. Quellen:
 [Conversation state](https://developers.openai.com/api/docs/guides/conversation-state),
@@ -635,8 +709,9 @@ löscht ausstehende Source-Prompts und prüft keinen Setup-Hash.
 Vorbereitete Developer-Regeln werden nicht erneut angehängt; die ID setzt
 dieselben Regeln und denselben Skill-Katalog wie im bestehenden Gespräch
 voraus. Der Aufrufer muss die ID dem Benutzer oder Scope zuordnen. Für
-vollständigen State mit Checkpoints, Setup-Prüfung und während des Gesprächs
-veränderten Katalogen bleibt Export/Import vorgesehen.
+vollständigen State mit Checkpoints, Setup-Prüfung und angewandtem
+Katalog-Fingerprint bleibt Export/Import vorgesehen; auch dabei muss das neu
+aufgebaute Setup zur exportierten Konfiguration passen.
 Die Provider-Aufbewahrung und das Context Window begrenzen die Fortsetzung.
 
 Der Harness verwendet die standardmäßige Speicherung der Responses bei
@@ -1033,7 +1108,12 @@ Die bereits vorhandene globale Statistik und Kostenschätzung berücksichtigen
 Cached-Input mit dem hinterlegten Modellpreis. `knownCostUsd` enthält den
 preislich bekannten Teilbetrag; `totalCostUsd` ist bei unvollständigen Angaben
 `null`. Die Preise sind eine datierte Schätzung, keine Abfrage der tatsächlichen
-Abrechnung. Cached-Tokens sind **Teil der Input-Tokens**, keine zusätzlichen
+Abrechnung. Der aktuelle `CostEstimator` berücksichtigt die laufzeitabhängigen
+Cache-Write-Zuschläge neuerer Modelle noch nicht. Auch ein nichtleerer
+`totalCostUsd`-Wert belegt daher keine tatsächliche Kostenersparnis; für einen
+Vergleich die vollständigen Provider-Usage-Daten einschließlich
+`cache_write_tokens_details` und die Abrechnung verwenden.
+Cached-Tokens sind **Teil der Input-Tokens**, keine zusätzlichen
 Tokens; sie dürfen nicht ein zweites Mal zu den Gesamttokens addiert werden.
 
 Response-Verkettung und Prompt-Caching sind getrennte Mechanismen. Ein
@@ -1053,6 +1133,57 @@ Kontextzusammenfassung oder dauerhafte lokale Gesprächsspeicherung ein.
 Provider-Referenzen:
 [Conversation state](https://developers.openai.com/api/docs/guides/conversation-state),
 [Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching).
+
+## Best-Practice-Abgleich und Grenzen
+
+Stand: 29. November 2026. Der Abgleich umfasst die oben verlinkte aktuelle
+OpenAI-Dokumentation, den Quellcode von **Pi Coding Agent** und technische
+Erfahrungsberichte größerer Plattformbetreiber. Die folgenden Schlussfolgerungen
+beziehen sich auf diese konkrete Integration; Kennzahlen anderer Produkte sind
+keine gemessenen Einsparungen des Harness.
+
+| Quelle | Beobachtung | Konsequenz für den Harness |
+| --- | --- | --- |
+| [Pi: Skill-Katalog](https://github.com/earendil-works/pi/blob/ec4f8c0e338a2ce4f7341169f22c4e071139513e/packages/coding-agent/src/core/skills.ts) | Metadaten beschreiben verfügbare Skills; Inhalte werden über ein Lesetool nachgeladen. | Den kompakten Katalog und das bedarfsgesteuerte Laden beibehalten. |
+| [Pi: OpenAI-Adapter](https://github.com/earendil-works/pi/blob/ec4f8c0e338a2ce4f7341169f22c4e071139513e/packages/ai/src/api/openai-responses-shared.ts) | Die interne System-Rolle wird für unterstützte Reasoning-Modelle auf `developer` abgebildet; beim Replay bleiben Assistant-Phasen erhalten. | Interne Namen und tatsächliche API-Rollen unterscheiden; Phasen nicht in den Ergebnistext mischen oder aus der History entfernen. |
+| [Pi: Ausgabelimits](https://github.com/earendil-works/pi/blob/ec4f8c0e338a2ce4f7341169f22c4e071139513e/packages/coding-agent/src/core/tools/truncate.ts) | Leseresultate werden nach Zeilen und Bytes begrenzt. | Skill-Ressourcen in fortsetzbaren Byte-Bereichen bereitstellen. |
+| [Cursor, 6. Januar 2026](https://cursor.com/blog/dynamic-context-discovery) | Skill- und Tooldetails werden dynamisch geladen; lange Resultate bleiben als Dateien abrufbar. | Relevantes Material gezielt laden und eine Fortsetzung ermöglichen. |
+| [Vercel, 22. Dezember 2025](https://vercel.com/blog/we-removed-80-percent-of-our-agents-tools) | Eine vereinfachte Toolarchitektur verbesserte den internen SQL-Agenten; der veröffentlichte Vergleich umfasst fünf Aufgaben. | Beschreibungen und Tools vereinfachen, wenn der konkrete Workflow das trägt; daraus folgt kein allgemeiner Vorteil unbeschränkter Shell-Zugriffe. |
+| [Cloudflare, 20. Februar 2026](https://blog.cloudflare.com/code-mode-mcp/) | Zwei generische Tools erschließen eine große API, ohne alle Operationsschemata vorab einzubetten. Die Vergleichsgröße ist der Definitionsumfang. | Generische Skilltools beibehalten; daraus keine Aussage über Gesamttokens einer Aufgabe ableiten. |
+
+Pi wurde am Commit `ec4f8c0e338a2ce4f7341169f22c4e071139513e` geprüft
+(`badlogic/pi-mono` wird auf dieses Repository umgeleitet). Sein normaler
+[Responses-Pfad](https://github.com/earendil-works/pi/blob/ec4f8c0e338a2ce4f7341169f22c4e071139513e/packages/ai/src/api/openai-responses.ts)
+verwendet `store: false` mit History-Replay. Der Harness verwendet gespeicherte
+Responses und `previous_response_id`; zusätzliches Replay würde seine History
+duplizieren. Diese Architekturen sind daher nicht als identische Rezepte zu
+übernehmen.
+
+Die Korrekturen verhindern ein konkretes Vermischen von Commentary und
+Endergebnis, beseitigen widersprüchliche String-Rückgabebeschreibungen und
+begrenzen die erste Ausgabe großer Skill-Ressourcen. Muss die ganze Ressource
+gelesen werden, entstehen weitere Toolrunden. Ein geringerer Gesamtverbrauch
+oder bessere Modellantworten sind ohne vergleichbare Aufgabenläufe nicht als
+Prozentwert belegt. Dafür die fachliche Ergebnisqualität, sämtliche Runden,
+Input-/Output-Tokens, Cache-Reads und -Writes sowie Latenz gemeinsam auswerten.
+
+Weitere Grenzen für eine spätere, gezielte Optimierung:
+
+- Die neue Bereichs-API gilt für Skill-Referenzen und -Assets. Zeilenbasierte
+  Filesystem-Reads und Grep-Treffer können bei sehr langen Zeilen weiterhin groß
+  werden; ebenso Skriptausgaben und anwendungsspezifische Vollindizes. Eine
+  pauschale Kürzung ohne abrufbare Fortsetzung würde benötigten Inhalt verlieren.
+- `configuration_update` und `additional_tools` können bei unterstützten
+  Modellen Konfigurationswechsel am Gesprächsende abbilden. Die generische
+  Harness-API übersetzt ihre Optionen nicht automatisch dorthin. Dafür wären
+  modellabhängige Fähigkeiten und persistierter Konfigurationsstand erforderlich.
+- Der Harness unterstützt optionale native Context Compaction; standardmäßig
+  ist sie deaktiviert. Eine zusätzliche selbst erzeugte Kurzfassung ersetzt
+  nicht verlustfrei die Provider-History. Der Harness kürzt bestehende
+  Nachrichten oder Toolergebnisse nicht nachträglich.
+
+Diese Grenzen folgen aus dem Codevergleich und OpenAIs
+[Hinweisen zum stabilen Präfix](https://developers.openai.com/api/docs/guides/keep-prefix-unchanged).
 
 ## Aufbau und Kompatibilität
 

@@ -98,6 +98,275 @@ final class SkillCollectionTest extends TestCase
         self::assertSame('Reference content', $skill->readFile('references/help.md')['content']);
     }
 
+    public function testDirectResourceReadKeepsCompleteLegacyResult(): void
+    {
+        $content = str_repeat("Reference paragraph.\n", 5000);
+        file_put_contents($this->root . '/pdf-tools/references/large.md', $content);
+        $skills = new SkillCollection();
+        $skills->add($this->root . '/pdf-tools');
+        $skill = $skills->get('pdf-tools');
+
+        self::assertSame([
+            'path' => 'references/large.md',
+            'encoding' => 'utf-8',
+            'content' => $content,
+        ], $skill->readFile('references/large.md'));
+        self::assertSame([
+            'path' => 'assets/data.bin',
+            'encoding' => 'base64',
+            'content' => base64_encode("\0\1\2"),
+        ], $skill->readFile('assets/data.bin'));
+    }
+
+    public function testResourceToolsPageLargeTextAndAllowCompleteReconstruction(): void
+    {
+        $content = str_repeat("Reference paragraph.\n", 5000);
+        $skills = new SkillCollection();
+        $skills->add($this->root . '/pdf-tools');
+        $tools = [];
+        foreach ($skills->getTools() as $tool) {
+            $tools[$tool->name()] = $tool->callback();
+        }
+
+        // Beide Tool-Defaults begrenzen die Ausgabe, ohne den restlichen Inhalt zu verlieren.
+        foreach (['skill_read_reference' => 'references/large.md', 'skill_read_asset' => 'assets/large.txt'] as $name => $path) {
+            file_put_contents($this->root . '/pdf-tools/' . $path, $content);
+            $read = $tools[$name];
+            $offset = 0;
+            $reconstructed = '';
+            do {
+                $json = $offset === 0 ? $read('pdf-tools', $path) : $read('pdf-tools', $path, $offset);
+                $page = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+                self::assertSame($path, $page['path']);
+                self::assertSame('utf-8', $page['encoding']);
+                self::assertSame($offset, $page['offset']);
+                self::assertSame(strlen($content), $page['totalBytes']);
+                self::assertGreaterThan(0, strlen($page['content']));
+                self::assertLessThanOrEqual(32768, strlen($page['content']));
+                $reconstructed .= $page['content'];
+                $offset += strlen($page['content']);
+                self::assertSame($offset < strlen($content) ? $offset : null, $page['nextOffset']);
+            } while ($page['nextOffset'] !== null);
+            self::assertSame($content, $reconstructed);
+
+            $maximum = json_decode($read('pdf-tools', $path, 0, 65536), true, 512, JSON_THROW_ON_ERROR);
+            self::assertSame(65536, strlen($maximum['content']));
+            self::assertSame(65536, $maximum['nextOffset']);
+        }
+    }
+
+    public function testResourceToolSchemasDescribeRequiredPagingArguments(): void
+    {
+        $skills = new SkillCollection();
+        $skills->add($this->root . '/pdf-tools');
+        $tools = [];
+        foreach ($skills->getTools() as $tool) {
+            $tools[$tool->name()] = $tool;
+        }
+        $converter = new OpenAiPromptTypeConverter();
+
+        // PHP-Defaults ersetzen keine Pflichtparameter im strikten API-Schema.
+        foreach (['skill_read_reference', 'skill_read_asset'] as $name) {
+            $definition = $converter->convertCallbackTool($tools[$name]);
+            $schema = $definition['parameters'];
+            self::assertTrue($definition['strict']);
+            self::assertSame(['skill', 'path', 'offset', 'maxBytes'], $schema['required']);
+            self::assertFalse($schema['additionalProperties']);
+            foreach (['offset', 'maxBytes'] as $parameter) {
+                self::assertSame('integer', $schema['properties'][$parameter]['type']);
+                self::assertArrayNotHasKey('default', $schema['properties'][$parameter]);
+            }
+            self::assertStringContainsString('start at 0', $schema['properties']['offset']['description']);
+            self::assertStringContainsString('use 32768', $schema['properties']['maxBytes']['description']);
+            self::assertStringContainsString('offset=0', $definition['description']);
+            self::assertStringContainsString('maxBytes=32768', $definition['description']);
+            self::assertStringContainsString(
+                'JSON page with path, encoding, content, offset, totalBytes and nextOffset',
+                $definition['description'],
+            );
+        }
+    }
+
+    public function testResourceToolRangesAreRecoverableAndCanBeCorrected(): void
+    {
+        $skills = new SkillCollection();
+        $skills->add($this->root . '/pdf-tools');
+        $tools = [];
+        foreach ($skills->getTools() as $tool) {
+            $tools[$tool->name()] = $tool;
+        }
+        $ai = new PhoreAi(new OpenAiClient('fixture-key'));
+        $invoke = new \ReflectionMethod($ai, 'invokeCallbackTool');
+
+        // Falsche Bereiche werden zu korrigierbaren Tool-Ergebnissen, nicht zu einem Abbruch.
+        foreach (['skill_read_reference' => 'references/unicode.md', 'skill_read_asset' => 'assets/unicode.txt'] as $name => $path) {
+            file_put_contents($this->root . '/pdf-tools/' . $path, 'ABC😀Z');
+            foreach ([[-1, 4], [9, 4], [4, 4], [0, 3], [0, 65537]] as [$offset, $maxBytes]) {
+                $arguments = json_encode([
+                    'skill' => 'pdf-tools', 'path' => $path, 'offset' => $offset, 'maxBytes' => $maxBytes,
+                ], JSON_THROW_ON_ERROR);
+                $result = json_decode($invoke->invoke($ai, $tools[$name], $arguments), true, 512, JSON_THROW_ON_ERROR);
+                self::assertFalse($result['ok']);
+                self::assertSame('recoverable_tool_error', $result['error']['type']);
+                self::assertTrue($result['error']['retryable']);
+                self::assertStringContainsString($path, $result['error']['message']);
+            }
+
+            $corrected = json_encode([
+                'skill' => 'pdf-tools', 'path' => $path, 'offset' => 0, 'maxBytes' => 4,
+            ], JSON_THROW_ON_ERROR);
+            $page = json_decode($invoke->invoke($ai, $tools[$name], $corrected), true, 512, JSON_THROW_ON_ERROR);
+            self::assertSame('ABC', $page['content']);
+            self::assertSame(3, $page['nextOffset']);
+
+            // Die direkte PHP-API behält ihren InvalidArgumentException-Vertrag.
+            try {
+                $skills->get('pdf-tools')->readFile($path, 4, 4);
+                self::fail('A direct invalid resource range must still fail.');
+            } catch (InvalidArgumentException $error) {
+                self::assertSame(InvalidArgumentException::class, $error::class);
+                self::assertStringContainsString('UTF-8', $error->getMessage());
+            }
+        }
+    }
+
+    public function testTextPagesPreserveUtf8BoundariesAndAdvanceBySourceBytes(): void
+    {
+        $content = 'ABC😀€éZ';
+        file_put_contents($this->root . '/pdf-tools/references/unicode.md', $content);
+        $skills = new SkillCollection();
+        $skills->add($this->root . '/pdf-tools');
+        $skill = $skills->get('pdf-tools');
+
+        // Ein Seitenende darf bis zu drei Bytes vor der angeforderten Grenze liegen.
+        foreach ([4, 5, 6] as $maxBytes) {
+            $page = $skill->readFile('references/unicode.md', maxBytes: $maxBytes);
+            self::assertSame('ABC', $page['content']);
+            self::assertSame(3, $page['nextOffset']);
+        }
+
+        // Die zurückgegebenen Offsets rekonstruieren auch Zwei-, Drei- und Vierbytezeichen.
+        $offset = 0;
+        $reconstructed = '';
+        foreach (['ABC', '😀', '€', 'éZ'] as $expected) {
+            $page = $skill->readFile('references/unicode.md', $offset, 4);
+            self::assertSame('utf-8', $page['encoding']);
+            self::assertSame($offset, $page['offset']);
+            self::assertSame(strlen($content), $page['totalBytes']);
+            self::assertSame($expected, $page['content']);
+            self::assertSame($page, json_decode(json_encode($page, JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR));
+            $reconstructed .= $page['content'];
+            $offset += strlen($page['content']);
+            self::assertSame($offset < strlen($content) ? $offset : null, $page['nextOffset']);
+        }
+        self::assertSame($content, $reconstructed);
+    }
+
+    public function testBinaryToolPagesUseRawOffsetsAndIndependentBase64(): void
+    {
+        $content = str_repeat("\0ABC\xFF", 7000) . 'ASCII tail';
+        file_put_contents($this->root . '/pdf-tools/assets/large.bin', $content);
+        $skills = new SkillCollection();
+        $skills->add($this->root . '/pdf-tools');
+        $read = null;
+        foreach ($skills->getTools() as $tool) {
+            if ($tool->name() === 'skill_read_asset') {
+                $read = $tool->callback();
+            }
+        }
+        self::assertNotNull($read);
+
+        // Jede Seite separat decodieren; die Offsets zählen nicht die Base64-Zeichen.
+        $offset = 0;
+        $reconstructed = '';
+        do {
+            $page = json_decode($read('pdf-tools', 'assets/large.bin', $offset), true, 512, JSON_THROW_ON_ERROR);
+            self::assertSame('base64', $page['encoding']);
+            self::assertSame($offset, $page['offset']);
+            self::assertSame(strlen($content), $page['totalBytes']);
+            $decoded = base64_decode($page['content'], true);
+            self::assertIsString($decoded);
+            self::assertGreaterThan(0, strlen($decoded));
+            self::assertLessThanOrEqual(32768, strlen($decoded));
+            $reconstructed .= $decoded;
+            $offset += strlen($decoded);
+            self::assertSame($offset < strlen($content) ? $offset : null, $page['nextOffset']);
+        } while ($page['nextOffset'] !== null);
+        self::assertSame($content, $reconstructed);
+
+        $tail = json_decode($read('pdf-tools', 'assets/large.bin', strlen($content) - 4, 4), true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame('base64', $tail['encoding']);
+        self::assertSame('tail', base64_decode($tail['content'], true));
+        self::assertNull($tail['nextOffset']);
+    }
+
+    public function testResourcePagesSupportTheRemainderAndEmptyFinalPages(): void
+    {
+        file_put_contents($this->root . '/pdf-tools/references/empty.md', '');
+        $skills = new SkillCollection();
+        $skills->add($this->root . '/pdf-tools');
+        $skill = $skills->get('pdf-tools');
+
+        self::assertSame([
+            'path' => 'references/help.md',
+            'encoding' => 'utf-8',
+            'content' => 'content',
+            'offset' => 10,
+            'totalBytes' => 17,
+            'nextOffset' => null,
+        ], $skill->readFile('references/help.md', offset: 10));
+
+        foreach (['references/empty.md' => 0, 'references/help.md' => 17, 'assets/data.bin' => 3] as $path => $size) {
+            $page = $skill->readFile($path, $size, 4);
+            self::assertSame('', $page['content']);
+            self::assertSame($size, $page['offset']);
+            self::assertSame($size, $page['totalBytes']);
+            self::assertNull($page['nextOffset']);
+        }
+    }
+
+    public function testResourcePagesRejectInvalidRangesAndUtf8Offsets(): void
+    {
+        $content = 'ABC😀€éZ';
+        file_put_contents($this->root . '/pdf-tools/references/unicode.md', $content);
+        $skills = new SkillCollection();
+        $skills->add($this->root . '/pdf-tools');
+        $skill = $skills->get('pdf-tools');
+
+        foreach ([
+            [-1, 4, 'offset'],
+            [strlen($content) + 1, 4, 'offset'],
+            [0, 0, 'maxBytes'],
+            [0, 3, 'maxBytes'],
+            [0, 65537, 'maxBytes'],
+            [4, 4, 'UTF-8'],
+            [5, 4, 'UTF-8'],
+            [6, 4, 'UTF-8'],
+            [8, 4, 'UTF-8'],
+            [9, 4, 'UTF-8'],
+            [11, 4, 'UTF-8'],
+        ] as [$offset, $maxBytes, $reason]) {
+            try {
+                $skill->readFile('references/unicode.md', $offset, $maxBytes);
+                self::fail('An invalid skill resource range must fail.');
+            } catch (InvalidArgumentException $error) {
+                self::assertStringContainsString('references/unicode.md', $error->getMessage());
+                self::assertStringContainsString($reason, $error->getMessage());
+            }
+        }
+    }
+
+    public function testResourcePagingStillRejectsFilesLargerThanOneMiB(): void
+    {
+        file_put_contents($this->root . '/pdf-tools/references/oversized.md', str_repeat('x', 1024 * 1024 + 1));
+        $skills = new SkillCollection();
+        $skills->add($this->root . '/pdf-tools');
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Skill resource exceeds 1 MiB:');
+        $skills->get('pdf-tools')->readFile('references/oversized.md', maxBytes: 4);
+    }
+
     public function testInitialLoadAndWildcardDiscovery(): void
     {
         $skills = new SkillCollection();

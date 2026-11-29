@@ -265,6 +265,14 @@ start. Later `skill_load` calls return ordinary `function_call_output` items,
 linked by `call_id`; skill bodies are never promoted to developer messages.
 References/assets are readable without granting execution. A single generic
 set of tools supports all skills.
+`skill_read_reference` and `skill_read_asset` return pages of up to 32 KiB by
+default, with a maximum of 64 KiB. Their strict tool schemas require `offset`
+and `maxBytes`: start with `0` and `32768`. These values address source bytes;
+follow `nextOffset` until it is null when the complete resource is needed.
+UTF-8 characters stay intact; decode each binary page from base64 before
+concatenating it. The 1 MiB limit still applies to the whole file. These limits
+do not shorten `SKILL.md` or `initialLoad`. Direct PHP `Skill::readFile($path)`
+calls retain their full-resource default.
 With `debug_log` enabled, a brief catalog of skill names and one concise
 lifecycle event per skill load, resource read or script execution are logged;
 contents and command output are omitted. Both `add()` and `addDirectory()`
@@ -336,9 +344,11 @@ $_SESSION['ai_state'] = $context->exportState();
 The export contains provider/cursor metadata, checkpoints and the applied skill
 catalog fingerprints, not prompts, skill files, tools, client or model.
 Provider/setup mismatches fail by default; provider-side response retention
-still limits how long a cursor can be resumed. Rebuild the same current skill
-configuration before import. Checkpoints also restore which catalog was applied
-at that point; they do not undo changes to the collection itself.
+still limits how long a cursor can be resumed. Rebuild the prepared configuration
+that matches the export, including skills. Changing that setup after export can
+require an explicit restart; import is not an automatic configuration migration.
+Checkpoints also restore which catalog was applied at that point; they do not
+undo changes to the collection itself.
 
 ### Resume a single response ID
 
@@ -372,8 +382,8 @@ the conversation. Passing null starts a fresh root. Resuming from the ID
 clears checkpoints and queued source prompts, and does not validate the
 setup hash. The existing developer history is reused, so prepared developer
 rules and the skill catalog must match the resumed conversation. Use
-export/import for checkpoint persistence, setup validation and catalogs that
-changed during the conversation.
+export/import for checkpoint persistence, setup validation and the applied
+catalog fingerprint; the rebuilt setup must still match the exported setup.
 Only use IDs authorized by your application for the current user/scope.
 Provider retention and context limits still apply; reusing an ID does not
 guarantee cached input. The usage export includes `cachedInputTokens` for the
@@ -431,8 +441,10 @@ instructions and tool definitions again on each relevant request. It does not
 copy tool results or loaded skills into developer messages. Without explicit
 application instructions, a new root receives `DefaultDeveloperPrompt` once.
 
-Stable developer messages and tool definitions keep a shared prefix eligible
-for prompt caching; a cache hit is not guaranteed. In GPT-6.2 and later,
+Keep the initial developer messages, tool definitions and their order stable.
+Output-format and reasoning-setting changes can also change the provider's
+prefix; the generic Harness does not translate them into model-specific
+`configuration_update` items. A cache hit is not guaranteed. In GPT-6.2 and later,
 top-level `instructions` are uncached even when repeated. Chaining reduces
 repeated HTTP payloads, not the model's context or all input-token charges.
 See OpenAI's [conversation state](https://developers.openai.com/api/docs/guides/conversation-state),
@@ -444,6 +456,24 @@ and [prompt caching](https://developers.openai.com/api/docs/guides/prompt-cachin
 conversations after this change. Exported context state now uses version 2;
 version 1 state must be restarted. Rebuild the same prepared configuration
 before `importState()`; the state does not contain the instruction text.
+
+### Final response text and tool return formats
+
+`AiResponse::getOutputText()` prefers assistant messages with
+`phase: final_answer`. Without an explicit final phase, it accepts legacy
+assistant messages without a phase. Commentary, reasoning and tool items are
+excluded. A non-empty structured `output` takes precedence over the convenience
+`output_text` field. The raw body and stream events remain unchanged for progress
+display and conversation handling; callers still check completion separately.
+This prevents progress text from being mixed into JSON or replacement text.
+
+String-valued callback results are returned as text, including Markdown or
+already encoded JSON; ordinary arrays and objects are JSON-encoded. Supported
+`MultiPrompt`, `AiImage` and `ImagePrompt` results retain their multimodal content
+format. Tool descriptions reflect these formats instead of promising JSON
+string literals for text. See the
+[context guide](docs/ai-context.md#best-practice-abgleich-und-grenzen) for the
+OpenAI guidance, Pi source comparison and production reports behind these choices.
 
 ### Callbacks and `do()`
 
@@ -684,6 +714,10 @@ these requests; each model row includes `pricingSource` and
 `pricesPerMillionTokensUsd`. `knownCostUsd` includes fallback estimates.
 `knownCostUsd` always contains the priced subtotal. `totalCostUsd` is null
 when pending requests, missing usage or unknown prices prevent a complete estimate.
+The estimator does not yet price the lifetime-dependent cache-write charges
+reported by newer models. A non-null estimate is therefore not an invoice or
+proof of cache savings; use the provider's raw usage and billing for that
+comparison. See [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching).
 Reading stats returns a detached snapshot and never clears the counters.
 State lasts for the PHP runtime (one request in typical PHP-FPM, whole execution
 in CLI/long-lived workers); separate processes are not combined.

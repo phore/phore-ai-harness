@@ -7,11 +7,13 @@ namespace Phore\AiHarness\Client\OpenAI;
 use InvalidArgumentException;
 use JsonException;
 use Phore\AiHarness\Client\AiRequest;
+use Phore\AiHarness\Content\AiImage;
 use Phore\AiHarness\Helper\Toolkit;
 use Phore\AiHarness\PromptType\AiInstruction;
 use Phore\AiHarness\PromptType\DefaultSystemPrompt;
 use Phore\AiHarness\PromptType\DefaultDeveloperPrompt;
 use Phore\AiHarness\PromptType\DeveloperPrompt;
+use Phore\AiHarness\PromptType\ImagePrompt;
 use Phore\AiHarness\PromptType\MultiPrompt;
 use Phore\AiHarness\PromptType\PromptType;
 use Phore\AiHarness\PromptType\SystemPrompt;
@@ -24,7 +26,9 @@ use Phore\Schema\Parser\SchemaParser;
 use Phore\Schema\Schema\FunctionParameterSchema;
 use Phore\Schema\Schema\FunctionReturnSchema;
 use Phore\Schema\Schema\Type\ClassReferenceSchemaType;
+use Phore\Schema\Schema\Type\PrimitiveSchemaType;
 use Phore\Schema\Schema\Type\SchemaType;
+use Phore\Schema\Schema\Type\UnionSchemaType;
 
 /**
  * Converts generic PromptType value objects into OpenAI Responses API fields.
@@ -153,11 +157,19 @@ final readonly class OpenAiPromptTypeConverter
      * Converts a PHP callback into an OpenAI user function tool definition.
      *
      * phore/schema parses the callable signature and PHPDoc. Parameter schemas become the
-     * OpenAI function `parameters` JSON Schema. The parsed return schema is added to the
-     * function description because OpenAI function tools do not have a dedicated return
-     * schema field.
+     * OpenAI function `parameters` JSON Schema. Return descriptions reflect the callback
+     * transport: strings remain text, supported multimodal values become content blocks,
+     * and ordinary structured values include their JSON schema.
+     * OpenAI function tools do not have a dedicated return schema field.
      *
+     * This only describes the callback; it does not execute it or send a request.
+     * PHPDoc return details are retained, including notes about JSON already in text.
+     *
+     * @param CallbackTool $tool Callback signature and documentation to describe.
      * @return array<string, mixed>
+     * @throws JsonException If a structured return schema cannot be encoded.
+     * @example $definition = $converter->convertCallbackTool(new CallbackTool($loader, name: 'load_reference'));
+     * @see \Phore\AiHarness\PhoreAi::with()
      */
     public function convertCallbackTool(CallbackTool $tool): array
     {
@@ -225,9 +237,16 @@ final readonly class OpenAiPromptTypeConverter
 
         if ($return->type instanceof ClassReferenceSchemaType && $return->type->className === MultiPrompt::class) {
             $description = 'Returns ordered multimodal content (text, images or files), not JSON.';
+        } elseif ($return->type instanceof ClassReferenceSchemaType && in_array($return->type->className, [AiImage::class, ImagePrompt::class], true)) {
+            $description = 'Returns image content with accompanying text, not JSON.';
+        } elseif ($return->type instanceof PrimitiveSchemaType && $return->type->getKind() === PrimitiveSchemaType::STRING) {
+            $description = 'Returns text.';
         } else {
             $jsonSchema = $this->schemaTypeToJsonSchema($return->type);
-            $description = 'Returns JSON matching this schema: ' . Toolkit::jsonEncode($jsonSchema);
+            // Bei Unions beschreibt das Schema den Typ, nicht ein JSON-Encoding von Strings.
+            $description = $this->containsStringType($return->type)
+                ? 'Return type schema: ' . Toolkit::jsonEncode($jsonSchema) . '. String values are returned as text.'
+                : 'Returns JSON matching this schema: ' . Toolkit::jsonEncode($jsonSchema);
         }
 
         if ($return->description !== '') {
@@ -235,6 +254,22 @@ final readonly class OpenAiPromptTypeConverter
         }
 
         return $description;
+    }
+
+    private function containsStringType(SchemaType $type): bool
+    {
+        if ($type instanceof PrimitiveSchemaType) {
+            return $type->getKind() === PrimitiveSchemaType::STRING;
+        }
+        if ($type instanceof UnionSchemaType) {
+            foreach ($type->types as $member) {
+                if ($this->containsStringType($member)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**
