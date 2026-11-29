@@ -256,8 +256,23 @@ $context->skills()->addDirectory(
 
 The same collection can also be registered explicitly with
 `$context->addToolSet($skills)`. `add()` supports explicit skills and wildcards
-with optional `options: ['initialLoad' => true]`. Names must be unique. References/assets are readable
-without granting execution. A single generic set of tools supports all skills.
+with optional `options: ['initialLoad' => true]`. Names must be unique.
+The catalog and its bounded instruction policy are sent as a `DeveloperPrompt`
+when the conversation starts. An unchanged catalog is not appended again;
+changing the collection sends one replacement catalog on the next call.
+`initialLoad` adds the selected bodies as user context only at conversation
+start. Later `skill_load` calls return ordinary `function_call_output` items,
+linked by `call_id`; skill bodies are never promoted to developer messages.
+References/assets are readable without granting execution. A single generic
+set of tools supports all skills.
+`skill_read_reference` and `skill_read_asset` return pages of up to 32 KiB by
+default, with a maximum of 64 KiB. Their strict tool schemas require `offset`
+and `maxBytes`: start with `0` and `32768`. These values address source bytes;
+follow `nextOffset` until it is null when the complete resource is needed.
+UTF-8 characters stay intact; decode each binary page from base64 before
+concatenating it. The 1 MiB limit still applies to the whole file. These limits
+do not shorten `SKILL.md` or `initialLoad`. Direct PHP `Skill::readFile($path)`
+calls retain their full-resource default.
 With `debug_log` enabled, a brief catalog of skill names and one concise
 lifecycle event per skill load, resource read or script execution are logged;
 contents and command output are omitted. Both `add()` and `addDirectory()`
@@ -305,8 +320,9 @@ history, path restrictions and the full API.
 
 ### State, checkpoints and sessions
 
-`setCheckpoint()` and `rollback()` move only the conversation cursor. They do
-not undo file writes, tool side effects or incurred cost. `clone $context`
+`setCheckpoint()` and `rollback()` preserve and restore the conversation cursor
+and its applied catalog state. They do not undo file writes, tool side effects
+or incurred cost. `clone $context`
 creates an independent cursor/checkpoint branch while external dependencies are
 still shared.
 
@@ -325,9 +341,14 @@ $answer = $context->text($userMessage);
 $_SESSION['ai_state'] = $context->exportState();
 ```
 
-The export contains provider/cursor metadata and checkpoints, not prompts,
-tools, client or model. Provider/setup mismatches fail by default; provider-side
-response retention still limits how long a cursor can be resumed.
+The export contains provider/cursor metadata, checkpoints and the applied skill
+catalog fingerprints, not prompts, skill files, tools, client or model.
+Provider/setup mismatches fail by default; provider-side response retention
+still limits how long a cursor can be resumed. Rebuild the prepared configuration
+that matches the export, including skills. Changing that setup after export can
+require an explicit restart; import is not an automatic configuration migration.
+Checkpoints also restore which catalog was applied at that point; they do not
+undo changes to the collection itself.
 
 ### Resume a single response ID
 
@@ -336,10 +357,10 @@ same context configuration and set the cursor directly:
 
 ```php
 use Phore\AiHarness\AiContext;
-use Phore\AiHarness\PromptType\SystemPrompt;
+use Phore\AiHarness\PromptType\DeveloperPrompt;
 
 $context = new AiContext(
-    prompts: [new SystemPrompt('You assist a source code editor.')],
+    prompts: [new DeveloperPrompt('You assist a source code editor.')],
     options: ['model' => 'gpt-5-mini', 'timeout' => 30],
 );
 $context->text('Initialize the editor context.');
@@ -347,7 +368,7 @@ $baseId = $context->getResponseId();
 
 // In another HTTP request, rebuild the same configuration first.
 $context = new AiContext(
-    prompts: [new SystemPrompt('You assist a source code editor.')],
+    prompts: [new DeveloperPrompt('You assist a source code editor.')],
     options: ['model' => 'gpt-5-mini', 'timeout' => 30],
 );
 $context->resumeFromResponseId($baseId);
@@ -359,7 +380,10 @@ $usage = get_last_ai_response()?->getUsage()->toArray();
 Keep `$baseId` to fork independent suggestions; save `$latestId` to continue
 the conversation. Passing null starts a fresh root. Resuming from the ID
 clears checkpoints and queued source prompts, and does not validate the
-setup hash. Use export/import for checkpoint persistence and setup validation.
+setup hash. The existing developer history is reused, so prepared developer
+rules and the skill catalog must match the resumed conversation. Use
+export/import for checkpoint persistence, setup validation and the applied
+catalog fingerprint; the rebuilt setup must still match the exported setup.
 Only use IDs authorized by your application for the current user/scope.
 Provider retention and context limits still apply; reusing an ID does not
 guarantee cached input. The usage export includes `cachedInputTokens` for the
@@ -379,41 +403,77 @@ for two independent contexts connected by a simulated JSON roundtrip.
 Run `php examples/16-chat-resume-conversation.php` with configured credentials.
 An actual HTTP endpoint must authorize incoming IDs before resuming them.
 
-### System prompts on follow-up requests
+### Persistent developer rules and operation instructions
 
-`AiContext` automatically includes prepared `SystemPrompt` instructions again
-on subsequent requests, including requests that continue via
-`previous_response_id`. The OpenAI Responses API does **not** automatically
-carry top-level `instructions` forward when a previous response ID is used.
-The harness therefore supplies the currently prepared system instructions
-again; callers do not need to repeat them manually. This also applies to the
-current skill catalog, which is added as a system prompt for each request.
+Choose the prompt type by how long the instruction should apply:
 
-Keep system prompts **as short as possible and as detailed as necessary**:
-include only essential behavioral rules and output requirements. Put extensive
-reference material, project data and the current task into the appropriate
-regular context/input instead. System instructions sent on every request count
-toward input usage; prompt-cache hits can lower cost but are not guaranteed.
-`previous_response_id` is conversation continuation, **not** a cache key and
-does not make input tokens free.
+| Prompt type | OpenAI transport | Lifetime |
+| --- | --- | --- |
+| Prepared `DeveloperPrompt` | `input` message with `role: developer` | Added once at the root; retained through `previous_response_id`. |
+| `DeveloperPrompt` passed to a later operation | New developer message | Persistent rule update from that point onward. |
+| `AiInstruction` | Top-level `instructions` | Current operation, including every tool round. Prepared instances apply to every operation. |
+| `SystemPrompt` / `DefaultSystemPrompt` | Top-level `instructions` | Deprecated legacy behavior; still operation-scoped. |
 
-For example, the same prepared instructions apply to both calls:
+Keep durable application rules short. Put the current task and project data
+in user/source prompts, load skill bodies on demand, and use `AiInstruction`
+for temporary workflow or output requirements:
 
 ```php
 use Phore\AiHarness\AiContext;
-use Phore\AiHarness\PromptType\SystemPrompt;
+use Phore\AiHarness\PromptType\AiInstruction;
+use Phore\AiHarness\PromptType\DeveloperPrompt;
 
 $context = new AiContext(prompts: [
-    new SystemPrompt('Answer concisely. Use plain text.'),
+    new DeveloperPrompt('You assist a source code editor. Explain changes concisely.'),
 ]);
 $first = $context->text('Explain HTTP caching.');
-$second = $context->text('Summarize that in one sentence.');
-// The harness sends the prepared SystemPrompt again for this follow-up.
+$second = $context->text([
+    new AiInstruction('Use exactly one sentence for this answer.'),
+    'Summarize that explanation.',
+]);
+// Developer rules remain in history; the one-sentence rule is operation-scoped.
+$third = $context->text('Explain the trade-offs in more detail.');
 ```
 
-When restoring a context using `importState()`, rebuild the same prepared
-prompts and tools first: exported state contains the response cursor, **not**
-the system prompt or other prepared instructions.
+OpenAI retains developer messages in chained history, but does not carry
+top-level `instructions` forward. The harness therefore supplies operation
+instructions and tool definitions again on each relevant request. It does not
+copy tool results or loaded skills into developer messages. Without explicit
+application instructions, a new root receives `DefaultDeveloperPrompt` once.
+
+Keep the initial developer messages, tool definitions and their order stable.
+Output-format and reasoning-setting changes can also change the provider's
+prefix; the generic Harness does not translate them into model-specific
+`configuration_update` items. A cache hit is not guaranteed. In GPT-6.2 and later,
+top-level `instructions` are uncached even when repeated. Chaining reduces
+repeated HTTP payloads, not the model's context or all input-token charges.
+See OpenAI's [conversation state](https://developers.openai.com/api/docs/guides/conversation-state),
+[prefix guidance](https://developers.openai.com/api/docs/guides/keep-prefix-unchanged)
+and [prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching).
+
+**Migration:** Replace durable application `SystemPrompt` uses with
+`DeveloperPrompt`; use `AiInstruction` for temporary guidance. Start new
+conversations after this change. Exported context state now uses version 2;
+version 1 state must be restarted. Rebuild the same prepared configuration
+before `importState()`; the state does not contain the instruction text.
+
+### Final response text and tool return formats
+
+`AiResponse::getOutputText()` prefers assistant messages with
+`phase: final_answer`. Without an explicit final phase, it accepts legacy
+assistant messages without a phase. Commentary, reasoning and tool items are
+excluded. A non-empty structured `output` takes precedence over the convenience
+`output_text` field. The raw body and stream events remain unchanged for progress
+display and conversation handling; callers still check completion separately.
+This prevents progress text from being mixed into JSON or replacement text.
+
+String-valued callback results are returned as text, including Markdown or
+already encoded JSON; ordinary arrays and objects are JSON-encoded. Supported
+`MultiPrompt`, `AiImage` and `ImagePrompt` results retain their multimodal content
+format. Tool descriptions reflect these formats instead of promising JSON
+string literals for text. See the
+[context guide](docs/ai-context.md#best-practice-abgleich-und-grenzen) for the
+OpenAI guidance, Pi source comparison and production reports behind these choices.
 
 ### Callbacks and `do()`
 
@@ -654,6 +714,10 @@ these requests; each model row includes `pricingSource` and
 `pricesPerMillionTokensUsd`. `knownCostUsd` includes fallback estimates.
 `knownCostUsd` always contains the priced subtotal. `totalCostUsd` is null
 when pending requests, missing usage or unknown prices prevent a complete estimate.
+The estimator does not yet price the lifetime-dependent cache-write charges
+reported by newer models. A non-null estimate is therefore not an invoice or
+proof of cache savings; use the provider's raw usage and billing for that
+comparison. See [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching).
 Reading stats returns a detached snapshot and never clears the counters.
 State lasts for the PHP runtime (one request in typical PHP-FPM, whole execution
 in CLI/long-lived workers); separate processes are not combined.
@@ -799,9 +863,10 @@ a cloned conversation branch and can also attach content to an already started
 context for its next request. `withContext(null)` deliberately detaches the
 document into a fresh context.
 
-Content always remains data. Only explicit `AiInstruction` or `SystemPrompt`
-instances may enter the provider instruction channel. `AiImage::resizedToFit()`
-uses optional GD only when a resize is needed.
+Content always remains data. Use `DeveloperPrompt` for durable application
+rules and `AiInstruction` for operation-scoped guidance; deprecated
+`SystemPrompt` retains its previous operation-scoped behavior.
+`AiImage::resizedToFit()` uses optional GD only when a resize is needed.
 
 See `examples/10-ai-content.php`, `examples/11-front-matter.php`,
 `examples/12-content-query.php` and `docs/ai-content.md`.

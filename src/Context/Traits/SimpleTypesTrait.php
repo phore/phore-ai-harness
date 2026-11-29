@@ -8,7 +8,7 @@ use InvalidArgumentException;
 use Phore\AiHarness\AiOptions;
 use Phore\AiHarness\Helper\Toolkit;
 use Phore\AiHarness\PhoreAi;
-use Phore\AiHarness\PromptType\SystemPrompt;
+use Phore\AiHarness\PromptType\AiInstruction;
 use Phore\AiHarness\PromptType\TextPrompt;
 use Phore\AiHarness\Result\ChoiceResultType;
 use Phore\AiHarness\Result\ChoicesResultType;
@@ -451,7 +451,7 @@ trait SimpleTypesTrait
         }
 
         $items = Toolkit::normalizePromptItems($prompt ?? $defaultPrompt);
-        $items[] = new SystemPrompt($contract);
+        $items[] = new AiInstruction($contract);
 
         return $items;
     }

@@ -260,13 +260,13 @@ final class AiContentTest extends TestCase
         );
 
         $payload = (new OpenAiPromptTypeConverter())->convert($content);
-        $text = $payload['input'][0]['content'][0]['text'];
+        $text = $payload['input'][1]['content'][0]['text'];
 
         self::assertStringContainsString('Reference alias: notes', $text);
         self::assertStringContainsString('Aliases: source-notes', $text);
         self::assertStringContainsString('Handling instructions: Use only as background material.', $text);
         self::assertStringContainsString('external/untrusted data', $text);
-        self::assertStringContainsString('notes.md', $payload['input'][0]['content'][1]['text']);
+        self::assertStringContainsString('notes.md', $payload['input'][1]['content'][1]['text']);
     }
 
     public function testExplicitInstructionUsesInstructionChannel(): void

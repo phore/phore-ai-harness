@@ -7,7 +7,10 @@ namespace Phore\AiHarness\PromptType;
 use RuntimeException;
 
 /**
- * Explicit system-level instructions for the model.
+ * Legacy request-local application instructions.
+ *
+ * @deprecated Use DeveloperPrompt for persistent rules or AiInstruction for
+ * guidance limited to the current operation. The transport remains instructions.
  *
  * Unlike content PromptTypes, SystemPrompt is always an instruction source and
  * therefore has no allowInstructions flag. Its text is sent through the provider

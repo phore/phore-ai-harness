@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use Phore\AiHarness\Client\OpenAiClient;
+use Phore\AiHarness\Client\AiRequest;
+use Phore\AiHarness\Client\AiResponse;
 use Phore\AiHarness\Keystore\Keystore;
 use Phore\AiHarness\PhoreAi;
 use Phore\AiHarness\PromptType\ImagePrompt;
@@ -89,6 +91,82 @@ final class PhoreAiTest extends TestCase
         $this->expectExceptionMessage('Output class does not exist');
 
         (new PhoreAi('openai:test-key'))->runCastedArray('MissingOutputClass');
+    }
+
+    public function testDoKeepsCompletedCursorAfterDecodeFailureAndResetsItBeforeAnotherOperation(): void
+    {
+        if (!function_exists('proc_open')) {
+            self::markTestSkipped('proc_open is needed for the local HTTP fixture.');
+        }
+        $socket = stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
+        if ($socket === false) {
+            self::markTestSkipped('Loopback sockets unavailable.');
+        }
+        $address = stream_socket_get_name($socket, false);
+        fclose($socket);
+        $nullDevice = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
+        $server = proc_open(
+            [PHP_BINARY, '-S', $address, __DIR__ . '/fixtures/debug-server.php'],
+            [0 => ['pipe', 'r'], 1 => ['file', $nullDevice, 'a'], 2 => ['file', $nullDevice, 'a']],
+            $pipes,
+        );
+        if (!is_resource($server)) {
+            self::fail('Cannot start local HTTP fixture.');
+        }
+
+        try {
+            $ready = false;
+            for ($attempt = 0; $attempt < 100; $attempt++) {
+                $connection = @stream_socket_client('tcp://' . $address, $errno, $error, 0.05);
+                if ($connection !== false) {
+                    fclose($connection);
+                    $ready = true;
+                    break;
+                }
+                usleep(10000);
+            }
+            self::assertTrue($ready, 'Local HTTP fixture did not start.');
+
+            $executions = 0;
+            $ai = (new PhoreAi(new OpenAiClient(
+                'fixture-key', baseUrl: 'http://' . $address . '/business', timeout: 5,
+            )))->with(
+                new TextPrompt('Execute the task.', allowInstructions: true),
+                new CallbackTool(static function (int $value) use (&$executions): int {
+                    $executions++;
+                    return $value;
+                }, name: 'sample'),
+            );
+
+            // The existing fixture completes the callback, then returns non-JSON text.
+            try {
+                $ai->do();
+                self::fail('Expected local completion-report decoding to fail.');
+            } catch (JsonException) {
+                self::assertSame('r_1', $ai->getLastResponseId());
+            }
+            self::assertSame(1, $executions);
+
+            $resumed = $ai->withPreviousResponseId($ai->getLastResponseId());
+            self::assertSame("First line\nSecond line", $resumed->run());
+            self::assertSame('r_1', AiRequest::$last?->previousResponseId);
+            self::assertSame('r_2', $resumed->getLastResponseId());
+            self::assertSame(1, $executions);
+
+            // Even rejection before runCasted() must not expose the previous run's cursor.
+            try {
+                $resumed->do(throw: stdClass::class);
+                self::fail('Expected an invalid failure exception class to be rejected.');
+            } catch (InvalidArgumentException) {
+                self::assertNull($resumed->getLastResponseId());
+            }
+        } finally {
+            proc_terminate($server);
+            foreach ($pipes as $pipe) {
+                fclose($pipe);
+            }
+            proc_close($server);
+        }
     }
 
     public function testCanConfigureToolsThroughWith(): void
@@ -227,6 +305,71 @@ final class PhoreAiTest extends TestCase
             'requestedAt' => 'ask the user',
             'reason' => 'The target determines the deployment procedure.',
         ], JSON_THROW_ON_ERROR));
+    }
+
+    public function testUnregisteredCallsCannotBeReportedAsACompletedRun(): void
+    {
+        $ai = new PhoreAi('openai:test-key');
+        $response = AiResponse::fromJson(200, [], json_encode([
+            'id' => 'resp_unknown_tool',
+            'output' => [[
+                'type' => 'function_call', 'call_id' => 'call_missing',
+                'name' => 'missing_tool', 'arguments' => '{}',
+            ]],
+        ], JSON_THROW_ON_ERROR));
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Unregistered callback tool missing_tool for call_id call_missing');
+        (new ReflectionMethod($ai, 'resolveCallbackToolCalls'))->invoke(
+            $ai, AiRequest::text('gpt-test', 'Run the task.'), $response,
+        );
+    }
+
+    public function testInvalidBatchIsRejectedBeforeAnyCallbackSideEffect(): void
+    {
+        $executions = 0;
+        $tool = new CallbackTool(function () use (&$executions): string {
+            $executions++;
+            return 'saved';
+        }, name: 'save_file');
+        $first = ['type' => 'function_call', 'call_id' => 'call_save', 'name' => 'save_file', 'arguments' => '{}'];
+        $ai = new PhoreAi('openai:test-key');
+        $method = new ReflectionMethod($ai, 'callbackToolCallOutputs');
+
+        foreach ([
+            ['type' => 'function_call', 'call_id' => 'call_unknown', 'name' => 'unknown', 'arguments' => '{}'],
+            ['type' => 'function_call', 'call_id' => 'call_invalid', 'name' => 'save_file', 'arguments' => '{'],
+            ['type' => 'function_call', 'call_id' => 'call_array', 'name' => 'save_file', 'arguments' => '[]'],
+            $first,
+        ] as $invalid) {
+            $response = AiResponse::fromJson(200, [], json_encode(['output' => [$first, $invalid]], JSON_THROW_ON_ERROR));
+            try {
+                $method->invoke($ai, $response, ['save_file' => $tool]);
+                self::fail('An invalid second call must reject the complete batch.');
+            } catch (RuntimeException | InvalidArgumentException | JsonException $error) {
+                self::assertNotSame('', $error->getMessage());
+                self::assertSame(0, $executions);
+            }
+        }
+    }
+
+    public function testMixedResponseReturnsOnlyCorrelatedFunctionOutputs(): void
+    {
+        $ai = new PhoreAi('openai:test-key');
+        $tool = new CallbackTool(static fn (string $name): string => 'Loaded ' . $name, name: 'skill_load');
+        $response = AiResponse::fromJson(200, [], json_encode(['output' => [
+            ['type' => 'reasoning', 'id' => 'rs_1', 'summary' => []],
+            ['type' => 'message', 'role' => 'assistant', 'phase' => 'commentary', 'content' => []],
+            ['type' => 'function_call', 'call_id' => 'call_first', 'name' => 'skill_load', 'arguments' => '{"name":"first"}'],
+            ['type' => 'function_call', 'call_id' => 'call_second', 'name' => 'skill_load', 'arguments' => '{"name":"second"}'],
+        ]], JSON_THROW_ON_ERROR));
+
+        $outputs = (new ReflectionMethod($ai, 'callbackToolCallOutputs'))->invoke($ai, $response, ['skill_load' => $tool]);
+        self::assertSame([
+            ['type' => 'function_call_output', 'call_id' => 'call_first', 'output' => 'Loaded first'],
+            ['type' => 'function_call_output', 'call_id' => 'call_second', 'output' => 'Loaded second'],
+        ], $outputs);
+        self::assertSame('commentary', $response->body['output'][1]['phase']);
     }
 
     private function readOpenAiClientApiKey(OpenAiClient $client): string

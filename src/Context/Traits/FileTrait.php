@@ -11,7 +11,7 @@ use Phore\AiHarness\Edit\TextEditEngine;
 use Phore\AiHarness\Helper\Toolkit;
 use Phore\AiHarness\PhoreAi;
 use Phore\AiHarness\PromptType\PromptType;
-use Phore\AiHarness\PromptType\SystemPrompt;
+use Phore\AiHarness\PromptType\AiInstruction;
 use Phore\AiHarness\ToolType\CallbackRoundLimitException;
 use Phore\AiHarness\ToolType\CallbackTool;
 use Phore\AiHarness\ToolType\ToolType;
@@ -43,7 +43,7 @@ trait FileTrait
         }
         $editor = new FileBatchEditor($input);
         $items = [...Toolkit::normalizePromptItems($prompts), ...$editor->prompts()];
-        $items[] = new SystemPrompt(
+        $items[] = new AiInstruction(
             TextEditEngine::INSTRUCTIONS . ' Edit only the supplied target files. Save changes in one write_files batch using their targetFileN aliases. For a missing file use a single search=null edit. If some files fail, retry only the failed retryable files; successful files are final for this invocation. After success return only a concise summary, not the complete files.',
         );
         $items[] = new CallbackTool([$editor, 'write'], 'write_files', 'Apply edits to supplied target files. Each entry contains filename (targetFileN alias) and edits (search/replacement pairs). Each file is validated independently; successful files remain applied.');

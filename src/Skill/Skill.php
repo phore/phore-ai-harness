@@ -133,15 +133,35 @@ final readonly class Skill
 
     /**
      * Read references and assets by skill-relative path, including binary assets.
-     * Binary content is returned as base64 rather than being passed as invalid UTF-8.
+     * The default reads the complete resource and returns only path, encoding and content.
+     * A non-zero offset or explicit maxBytes adds offset, totalBytes and nextOffset;
+     * nextOffset is null at the end. All offsets and limits count source bytes before
+     * base64 encoding. Decode each binary page separately before concatenating it.
+     * UTF-8 pages end at a complete character, so they may use fewer than maxBytes.
+     * The entire resource must fit within 1 MiB. This method only reads local files.
      *
-     * @return array{path: string, encoding: string, content: string}
+     * @param string $path Skill-relative file under references/ or assets/.
+     * @param int $offset Zero-based source byte offset, on a UTF-8 boundary for text.
+     * @param int|null $maxBytes Page limit from 4 to 65536 bytes, or null for the remainder.
+     * @return array{path: string, encoding: string, content: string, offset?: int, totalBytes?: int, nextOffset?: int|null}
+     * @throws InvalidArgumentException For invalid paths, ranges or UTF-8 offsets.
+     * @throws RecoverableToolException When the resource does not exist.
      * @throws RuntimeException For unreadable or oversized resources.
      * @example $asset = $skill->readFile('assets/template.json');
+     * @example $page = $skill->readFile('references/guide.md', offset: 0, maxBytes: 32768);
      * @see listFiles()
      */
-    public function readFile(string $path): array
+    public function readFile(string $path, int $offset = 0, ?int $maxBytes = null): array
     {
+        // Bereichsparameter prüfen, bevor die Ressource gelesen wird.
+        if ($offset < 0) {
+            throw new InvalidArgumentException('Skill resource offset must be non-negative: ' . $path . ' (received ' . $offset . ')');
+        }
+        if ($maxBytes !== null && ($maxBytes < 4 || $maxBytes > 65536)) {
+            throw new InvalidArgumentException('Skill resource maxBytes must be between 4 and 65536: ' . $path . ' (received ' . $maxBytes . ')');
+        }
+
+        // Das Dateilimit gilt auch dann für die gesamte Ressource, wenn nur eine Seite angefordert wird.
         $file = $this->resolveFile($path, ['references', 'assets']);
         if (filesize($file) > 1024 * 1024) {
             throw new RuntimeException('Skill resource exceeds 1 MiB: ' . $file);
@@ -150,13 +170,39 @@ final readonly class Skill
         if ($data === false) {
             throw new RuntimeException('Cannot read skill resource: ' . $file);
         }
+        $totalBytes = strlen($data);
+        if ($totalBytes > 1024 * 1024) {
+            throw new RuntimeException('Skill resource exceeds 1 MiB: ' . $file);
+        }
+        if ($offset > $totalBytes) {
+            throw new InvalidArgumentException('Skill resource offset ' . $offset . ' exceeds ' . $totalBytes . ' bytes: ' . $file);
+        }
         $isText = !str_contains($data, "\0") && preg_match('//u', $data) === 1;
 
-        return [
+        // Textseiten nie innerhalb eines UTF-8-Zeichens beginnen oder beenden.
+        $end = $maxBytes === null ? $totalBytes : min($totalBytes, $offset + $maxBytes);
+        if ($isText) {
+            if ($offset < $totalBytes && (ord($data[$offset]) & 0xC0) === 0x80) {
+                throw new InvalidArgumentException('Skill resource offset ' . $offset . ' is not a UTF-8 character boundary: ' . $file);
+            }
+            while ($end < $totalBytes && (ord($data[$end]) & 0xC0) === 0x80) {
+                $end--;
+            }
+        }
+        $content = substr($data, $offset, $end - $offset);
+        $result = [
             'path' => $path,
             'encoding' => $isText ? 'utf-8' : 'base64',
-            'content' => $isText ? $data : base64_encode($data),
+            'content' => $isText ? $content : base64_encode($content),
         ];
+        // Direkte Aufrufe ohne Bereich behalten das bisherige Ergebnisformat.
+        if ($offset !== 0 || $maxBytes !== null) {
+            $result['offset'] = $offset;
+            $result['totalBytes'] = $totalBytes;
+            $result['nextOffset'] = $end < $totalBytes ? $end : null;
+        }
+
+        return $result;
     }
 
     /**

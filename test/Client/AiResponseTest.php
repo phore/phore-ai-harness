@@ -36,6 +36,114 @@ final class AiResponseTest extends TestCase
         self::assertSame('Hello world', $response->getOutputText());
     }
 
+    public function testFinalJsonExcludesCommentaryLegacyTextAndOtherOutputKinds(): void
+    {
+        $body = [
+            'output_text' => 'Checking the result. Legacy answer. {"success":true}',
+            'output' => [
+                [
+                    'type' => 'message', 'role' => 'assistant', 'phase' => 'commentary',
+                    'content' => [['type' => 'output_text', 'text' => 'Checking the result. ']],
+                ],
+                [
+                    'type' => 'message',
+                    'content' => [['type' => 'output_text', 'text' => 'Legacy answer. ']],
+                ],
+                [
+                    'type' => 'reasoning',
+                    'content' => [['type' => 'output_text', 'text' => 'Reasoning is not the answer.']],
+                ],
+                [
+                    'type' => 'message', 'role' => 'user', 'phase' => 'final_answer',
+                    'content' => [['type' => 'output_text', 'text' => 'User text is not the answer.']],
+                ],
+                [
+                    'type' => 'message', 'role' => 'assistant', 'phase' => 'final_answer',
+                    'content' => [
+                        ['type' => 'output_text', 'text' => '{"success":'],
+                        ['type' => 'input_text', 'text' => 'Do not promote input text.'],
+                        ['type' => 'refusal', 'text' => 'Not an output_text block.'],
+                        ['type' => 'output_text', 'text' => 'true}'],
+                    ],
+                ],
+            ],
+        ];
+        $events = [['type' => 'response.output_text.delta', 'delta' => 'Checking the result. ']];
+        $response = new AiResponse(200, [], $body, '', $events);
+
+        self::assertSame('{"success":true}', $response->getOutputText());
+        self::assertSame(['success' => true], json_decode($response->getOutputText(), true, flags: JSON_THROW_ON_ERROR));
+        self::assertSame($body, $response->body);
+        self::assertSame($events, $response->streamEvents);
+    }
+
+    public function testNonFinalTurnsDoNotReturnTheAggregatedConvenienceText(): void
+    {
+        $progress = [['type' => 'output_text', 'text' => 'Work is still in progress.']];
+        $scenarios = [
+            'commentary' => ['type' => 'message', 'role' => 'assistant', 'phase' => 'commentary', 'content' => $progress],
+            'tool call' => ['type' => 'function_call', 'name' => 'lookup', 'call_id' => 'call_1', 'arguments' => '{}'],
+            'reasoning' => ['type' => 'reasoning', 'content' => $progress],
+            'foreign role' => ['type' => 'message', 'role' => 'developer', 'content' => $progress],
+            'unknown phase' => ['type' => 'message', 'role' => 'assistant', 'phase' => 'future_phase', 'content' => $progress],
+        ];
+        foreach ($scenarios as $scenario => $item) {
+            $response = new AiResponse(200, [], [
+                'output_text' => 'Work is still in progress.',
+                'output' => [$item],
+            ], '');
+
+            self::assertSame('', $response->getOutputText(), $scenario);
+        }
+    }
+
+    public function testPhaseLessMessagesRemainSupportedAndIgnoreOtherContentTypes(): void
+    {
+        $response = new AiResponse(200, [], [
+            'output' => [
+                [
+                    'type' => 'message',
+                    'content' => [
+                        ['type' => 'output_text', 'text' => 'Hello '],
+                        ['type' => 'input_text', 'text' => 'untrusted source'],
+                        ['text' => 'untyped content'],
+                    ],
+                ],
+                [
+                    'type' => 'message', 'role' => 'assistant', 'phase' => null,
+                    'content' => [['type' => 'output_text', 'text' => 'world']],
+                ],
+            ],
+        ], '');
+
+        self::assertSame('Hello world', $response->getOutputText());
+    }
+
+    public function testEmptyFinalAnswerDoesNotFallBackToLegacyOrConvenienceText(): void
+    {
+        $response = new AiResponse(200, [], [
+            'output_text' => 'Legacy answer.',
+            'output' => [
+                ['type' => 'message', 'content' => [['type' => 'output_text', 'text' => 'Legacy answer.']]],
+                ['type' => 'message', 'role' => 'assistant', 'phase' => 'final_answer', 'content' => []],
+            ],
+        ], '');
+
+        self::assertSame('', $response->getOutputText());
+    }
+
+    public function testConvenienceFieldRemainsAvailableWithoutDetailedOutput(): void
+    {
+        foreach ([null, []] as $output) {
+            $response = new AiResponse(200, [], [
+                'output_text' => 'Legacy convenience text.',
+                'output' => $output,
+            ], '');
+
+            self::assertSame('Legacy convenience text.', $response->getOutputText());
+        }
+    }
+
     public function testReadsUsageAndCalculatesCost(): void
     {
         $response = new AiResponse(200, [], [
