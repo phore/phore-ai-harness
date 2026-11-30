@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Phore\AiHarness\FileSystem;
 
+use InvalidArgumentException;
+
 final readonly class FileSystemPolicy
 {
     /**
@@ -15,6 +17,9 @@ final readonly class FileSystemPolicy
      * @param list<string> $movable Virtual-path allowlist for both move endpoints.
      * @param list<string> $writeIgnore Paths and descendants excluded from all mutations.
      * @param bool $literalWritePaths Treat mutation allowlists as exact paths rather than globs.
+     * @param int $maxOutputBytes Maximum serialized JSON bytes for list, grep and read; at least 1024.
+     * @param int $maxSearchLineBytes Maximum UTF-8 bytes displayed per grep line; at least 4.
+     * @throws InvalidArgumentException For an output budget too small to make progress.
      */
     public function __construct(
         public array $ignore = [],
@@ -28,7 +33,15 @@ final readonly class FileSystemPolicy
         public array $movable = [],
         public array $writeIgnore = [],
         public bool $literalWritePaths = false,
+        public int $maxOutputBytes = 51200,
+        public int $maxSearchLineBytes = 500,
     ) {
+        if ($maxOutputBytes < 1024) {
+            throw new InvalidArgumentException('AI filesystem maxOutputBytes must be at least 1024 bytes; got ' . $maxOutputBytes . '.');
+        }
+        if ($maxSearchLineBytes < 4) {
+            throw new InvalidArgumentException('AI filesystem maxSearchLineBytes must be at least 4 bytes; got ' . $maxSearchLineBytes . '.');
+        }
     }
 
     public function isIgnored(string $path): bool
@@ -36,9 +49,23 @@ final readonly class FileSystemPolicy
         return $this->matchesAncestor($path, $this->ignore);
     }
 
-    public function isSearchable(string $path): bool
+    /**
+     * Check read access, optionally narrowed by a discovery-only glob.
+     *
+     * A glob without a slash matches basenames; otherwise it is rooted at the
+     * virtual filesystem root. Filtering never changes mutation or read policy.
+     *
+     * @param string $path Virtual filesystem path.
+     * @param string $glob Empty for no extra filter; supports the policy's glob syntax.
+     * @return bool Whether both read policy and the optional filter permit the path.
+     * @example $policy->isSearchable('docs/index.md', '*.md');
+     * @see AiFileSystem::grep()
+     */
+    public function isSearchable(string $path, string $glob = ''): bool
     {
-        return !$this->isIgnored($path) && $this->matches($path, $this->searchable);
+        return !$this->isIgnored($path)
+            && $this->matches($path, $this->searchable)
+            && ($glob === '' || $this->matches($path, [$glob]));
     }
 
     public function isEditable(string $path): bool

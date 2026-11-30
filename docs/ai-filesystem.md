@@ -69,8 +69,110 @@ paths and descendants from every mutation while preserving read access. A `**`
 path segment matches zero or more segments; patterns containing `/` are rooted,
 while single-segment patterns match basenames. Set `literalWritePaths: true`
 when mutation allowlists contain exact filenames rather than glob patterns.
-`maxListLimit`,
-`maxSearchResults` and `maxReadBytes` bound tool results.
+`maxListLimit` and `maxSearchResults` cap record counts. `maxReadBytes`
+limits each source file (default 1 MiB); it is independent of the output budget.
+
+## Bounded discovery and reading
+
+Search, read and directory-list results have independent count and byte limits.
+The byte budget includes the complete JSON result, paths, escaping and
+continuation metadata. Model arguments cannot increase the host policy limits.
+
+| Setting | Default | Applies to |
+| --- | ---: | --- |
+| `FileSystemPolicy::maxOutputBytes` | 51,200 bytes (50 KiB) | Complete `list`, `grep` and `read` results |
+| `FileSystemPolicy::maxSearchLineBytes` | 500 bytes | Each displayed match/context line |
+| `grep` `before` / `after` | 0 / 0 | Optional context, each capped at 20 lines |
+| `grep` `limit` / `maxSearchResults` | 20 / 100 | Matching lines per page |
+| `read` `lineCount` | 200 | Requested lines, capped at 1,000 |
+
+`maxOutputBytes` must be at least 1,024 and `maxSearchLineBytes` at least 4.
+Existing positional PHP calls and result keys remain supported. The intentional
+default change is that `grep` no longer includes two context lines on each side;
+pass `before: 2, after: 2` when that context is useful.
+
+### Find relevant source files
+
+Using the filesystem from the typical flow above, narrow a content search to
+Markdown before reading the relevant locations:
+
+```php
+$page = $fileSystem->grep('cdn.leuffen.de', 'docs', glob: '*.md');
+foreach ($page['matches'] as $match) {
+    echo $match['path'] . ':' . $match['line'] . ' ' . $match['excerpt'] . "\n";
+}
+```
+
+`glob: ''` searches all policy-permitted files. A glob without `/` matches
+basenames at any depth; a glob containing `/` is relative to the filesystem
+root, for example `docs/**/*.md`. It only narrows search: it neither changes
+read/write permissions nor silently excludes generated files. Applications can
+choose task-specific source filters without denying targeted reads of assets.
+
+Each matching line produces one result, focused on its first literal occurrence.
+Long lines are clipped around that occurrence rather than at their beginning.
+`matchByteOffset` is zero-based within the matching line; `matchByteLength` is
+the full literal length. `excerptTruncated` and `clippedLines` identify shortened
+display lines, with half-open `startByte` / `endByte` positions and `totalBytes`.
+No ellipses are inserted into file text. A literal longer than the line budget
+has a bounded preview while its full position and length remain available.
+
+`offset` / `nextOffset` count matching lines, including lines with multiple
+occurrences. Continue the same query and glob with `nextOffset` while `hasMore`
+is true. `truncatedBy` is `results` or `bytes` when another result could not be
+included; exactly reaching the count limit without another match is complete.
+Excerpt clipping is reported separately from result-page truncation.
+
+`skippedFiles` counts allowed files that could not be scanned as readable UTF-8
+within `maxReadBytes`. `scanComplete` is false after such a skip or an early
+pagination stop. An empty result with `scanComplete: false` is not proof that
+every allowed file was searched. An individual record too large for the output
+budget raises an error with an instruction to narrow the window; it never
+returns an empty page with an unchanged continuation offset.
+
+### Read a bounded window and continue
+
+A normal read still uses one-based line positions. Use the returned coordinates
+for the next page, including when the first line itself exceeds the byte budget:
+
+```php
+$window = $fileSystem->read('docs/index.md', startLine: 1, lineCount: 80);
+if ($window['hasMore']) {
+    $next = $fileSystem->read(
+        'docs/index.md',
+        startLine: $window['nextStartLine'],
+        lineCount: 80,
+        startByte: $window['nextStartByte'],
+    );
+}
+```
+
+`startByte` defaults to zero and addresses a UTF-8 byte boundary inside
+`startLine`, never a byte offset in the original whole file. Invalid boundaries
+are rejected. `nextStartLine` and `nextStartByte` are null at EOF. A byte-limited
+page can end inside a line; the next page resumes without repeating its bytes.
+A line-limited page resumes on the following line with byte position zero.
+
+`content` contains only source text. Line separators are normalized to LF as
+before; separate line-window pages do not insert a joining newline between
+their content strings. `truncatedBy` distinguishes `bytes` from `lines`.
+`contentHash` is SHA-256 of the original file bytes. Each call reads the current
+file, not a retained snapshot: compare hashes and restart a read after a change.
+The same live-file limitation applies to listing and matching-line offsets.
+
+The strict model tool schemas require explicit `glob` and `startByte` values;
+use `""` and `0` for their defaults. PHP callers may omit these trailing arguments.
+
+### Reference approach
+
+The combined count/byte limits and zero default search context follow the
+[Pi Coding Agent tools](https://github.com/earendil-works/pi/tree/11296003c0d6dd81051badd80d300834651c5050/packages/coding-agent/src/core/tools).
+Pi truncates result text to 50 KiB before appending notices, and grep lines
+to 500 UTF-16 code units. This implementation measures UTF-8 bytes and the
+entire JSON result instead, keeps late matches visible, and provides byte-window
+continuation without a shell. Explicit overlapping context windows remain
+separate per match; the zero-context default avoids that duplication.
+No ripgrep, fd or new runtime dependency is required.
 
 ## Tools and edits
 

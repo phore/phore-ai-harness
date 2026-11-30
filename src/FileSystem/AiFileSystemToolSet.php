@@ -35,12 +35,12 @@ final class AiFileSystemToolSet implements AiToolSet
             new CallbackTool(
                 [$this, 'grep'],
                 'filesystem_grep',
-                'Search literal text in searchable UTF-8 files with surrounding line context.',
+                'Search literal text with bounded, match-centered UTF-8 excerpts. Use before=0 and after=0 unless context is needed; glob="" means all allowed files, "*.md" narrows to Markdown. Limits apply to matching lines, displayed line bytes and total JSON bytes. Follow nextOffset; inspect excerptTruncated and scanComplete.',
             ),
             new CallbackTool(
                 [$this, 'readFile'],
                 'filesystem_read',
-                'Read a bounded line range from one searchable UTF-8 file.',
+                'Read a UTF-8 line window within the host output-byte budget. Start with startByte=0; follow nextStartLine and nextStartByte when hasMore is true. startByte is a zero-based byte position inside startLine, never an original-file offset. Only content is file text; check contentHash when continuing.',
             ),
             new CallbackTool(
                 [$this, 'editFile'],
@@ -146,15 +146,31 @@ final class AiFileSystemToolSet implements AiToolSet
         );
     }
 
-    /** @return array<string, mixed> */
+    /**
+     * Search allowed files with bounded excerpts and matching-line pagination.
+     *
+     * @param string $fileSystemId Registered filesystem ID.
+     * @param string $query Literal UTF-8 search text.
+     * @param string $path Virtual path; empty for the root.
+     * @param int $before Use 0 unless preceding context is needed.
+     * @param int $after Use 0 unless following context is needed.
+     * @param int $offset Start at 0; continue with nextOffset.
+     * @param int $limit Requested matching lines; host policy caps it.
+     * @param string $glob Use an empty string for all allowed files or a basename/rooted glob.
+     * @return array<string, mixed> Bounded matches and completeness metadata.
+     * @throws RecoverableToolException If the filesystem or arguments are invalid.
+     * @example $tools->grep('site', 'cdn.leuffen.de', 'docs', glob: '*.md');
+     * @see AiFileSystem::grep()
+     */
     public function grep(
         string $fileSystemId,
         string $query,
         string $path = '',
-        int $before = 2,
-        int $after = 2,
+        int $before = 0,
+        int $after = 0,
         int $offset = 0,
         int $limit = 20,
+        string $glob = '',
     ): array {
         return $this->call(
             $fileSystemId,
@@ -165,17 +181,31 @@ final class AiFileSystemToolSet implements AiToolSet
                 $after,
                 $offset,
                 $limit,
+                $glob,
             ),
             __FUNCTION__, $path,
         );
     }
 
-    /** @return array<string, mixed> */
+    /**
+     * Read bounded content, including byte windows inside an unusually long line.
+     *
+     * @param string $fileSystemId Registered filesystem ID.
+     * @param string $path Searchable virtual file.
+     * @param int $startLine One-based first line.
+     * @param int $lineCount Maximum requested lines, capped by the filesystem.
+     * @param int $startByte Use 0 initially; continue with nextStartByte on nextStartLine.
+     * @return array<string, mixed> File text, hash, positions and continuation metadata.
+     * @throws RecoverableToolException If the filesystem, file or byte boundary is invalid.
+     * @example $tools->readFile('site', 'docs/index.md', 1, 50, 0);
+     * @see AiFileSystem::read()
+     */
     public function readFile(
         string $fileSystemId,
         string $path,
         int $startLine = 1,
         int $lineCount = 200,
+        int $startByte = 0,
     ): array {
         return $this->call(
             $fileSystemId,
@@ -183,6 +213,7 @@ final class AiFileSystemToolSet implements AiToolSet
                 $path,
                 $startLine,
                 $lineCount,
+                $startByte,
             ),
             __FUNCTION__, $path,
         );
