@@ -110,7 +110,8 @@ final class OutputWindowTest extends TestCase
         ] as $arguments) {
             try {
                 OutputWindow::around(...$arguments);
-            } catch (InvalidArgumentException) {
+            } catch (InvalidArgumentException $error) {
+                self::assertStringContainsString('output window', strtolower($error->getMessage()));
                 continue;
             }
             self::fail('Expected invalid output window arguments to be rejected.');
