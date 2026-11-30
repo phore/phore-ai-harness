@@ -11,6 +11,7 @@ use Phore\AiHarness\FileSystem\AiFileSystemToolSet;
 use Phore\AiHarness\FileSystem\FileOperationContext;
 use Phore\AiHarness\FileSystem\FileSystemPolicy;
 use Phore\AiHarness\FileSystem\SqliteRevisionStore;
+use Phore\AiHarness\Helper\Toolkit;
 use Phore\AiHarness\ToolType\RecoverableToolException;
 use PHPUnit\Framework\TestCase;
 
@@ -544,5 +545,286 @@ final class AiFileSystemTest extends TestCase
             "# Title\nneedle alpha\nlast\n",
             file_get_contents($this->root . '/docs/a.md'),
         );
+    }
+
+    public function testOutputPolicyDefaultsAndRejectsUnusableBudgets(): void
+    {
+        $policy = new FileSystemPolicy();
+        self::assertSame(51200, $policy->maxOutputBytes);
+        self::assertSame(500, $policy->maxSearchLineBytes);
+
+        foreach ([
+            ['maxOutputBytes' => 1023],
+            ['maxSearchLineBytes' => 3],
+        ] as $arguments) {
+            try {
+                new FileSystemPolicy(...$arguments);
+                self::fail('Expected an unusable output budget to be rejected.');
+            } catch (\InvalidArgumentException) {
+            }
+        }
+    }
+
+    public function testSearchReturnsOneMatchingLineWithoutDefaultContext(): void
+    {
+        file_put_contents($this->root . '/docs/matches.md', "before\nneedle first needle second\nafter");
+        $fs = new AiFileSystem($this->root);
+
+        $page = $fs->grep('needle', 'docs/matches.md', limit: 1);
+        self::assertCount(1, $page['matches']);
+        $match = $page['matches'][0];
+        self::assertSame(2, $match['line']);
+        self::assertSame(2, $match['excerptStartLine']);
+        self::assertSame('needle first needle second', $match['excerpt']);
+        self::assertSame(0, $match['matchByteOffset']);
+        self::assertSame(strlen('needle'), $match['matchByteLength']);
+        self::assertFalse($match['excerptTruncated']);
+        self::assertSame([], $match['clippedLines']);
+        self::assertFalse($page['hasMore']);
+        self::assertFalse($page['truncated']);
+        self::assertNull($page['truncatedBy']);
+        self::assertNull($page['nextOffset']);
+        self::assertTrue($page['scanComplete']);
+        self::assertSame(0, $page['skippedFiles']);
+    }
+
+    public function testSearchKeepsLateMatchesInBoundedUtf8Windows(): void
+    {
+        $needle = 'cdn.leuffen.de';
+        $prefix = str_repeat('ä', 500000);
+        $source = $prefix . $needle . str_repeat('界', 100);
+        file_put_contents($this->root . '/docs/bundle.min.js', $source);
+        $policy = new FileSystemPolicy(maxOutputBytes: 2048);
+        $fs = new AiFileSystem($this->root, policy: $policy);
+
+        $page = $fs->grep($needle, 'docs/bundle.min.js');
+        self::assertCount(1, $page['matches']);
+        $match = $page['matches'][0];
+        self::assertSame(strlen($prefix), $match['matchByteOffset']);
+        self::assertSame(strlen($needle), $match['matchByteLength']);
+        self::assertStringContainsString($needle, $match['excerpt']);
+        self::assertSame(1, preg_match('//u', $match['excerpt']));
+        self::assertTrue($match['excerptTruncated']);
+        self::assertCount(1, $match['clippedLines']);
+        $clip = $match['clippedLines'][0];
+        self::assertSame(1, $clip['line']);
+        self::assertSame(strlen($source), $clip['totalBytes']);
+        self::assertLessThanOrEqual(strlen($prefix), $clip['startByte']);
+        self::assertGreaterThanOrEqual(strlen($prefix . $needle), $clip['endByte']);
+        self::assertLessThanOrEqual($policy->maxSearchLineBytes, $clip['endByte'] - $clip['startByte']);
+        self::assertLessThanOrEqual($policy->maxOutputBytes, strlen(Toolkit::jsonEncode($page)));
+        self::assertFalse($page['hasMore']);
+        self::assertFalse($page['truncated']);
+    }
+
+    public function testSearchPaginationHonorsEncodedByteBudgetWithoutLosingMatches(): void
+    {
+        $lines = [];
+        for ($index = 0; $index < 12; $index++) {
+            $lines[] = 'needle ' . str_repeat('"\\', 150) . ' ' . $index;
+        }
+        file_put_contents($this->root . '/docs/budget.md', implode("\n", $lines));
+        $policy = new FileSystemPolicy(maxOutputBytes: 2048);
+        $fs = new AiFileSystem($this->root, policy: $policy);
+        $offset = 0;
+        $foundLines = [];
+        $pages = 0;
+
+        do {
+            $page = $fs->grep('needle', 'docs/budget.md', offset: $offset, limit: 20);
+            self::assertLessThanOrEqual($policy->maxOutputBytes, strlen(Toolkit::jsonEncode($page)));
+            self::assertNotEmpty($page['matches']);
+            foreach ($page['matches'] as $match) {
+                $foundLines[] = $match['line'];
+            }
+            if ($page['hasMore']) {
+                self::assertTrue($page['truncated']);
+                self::assertSame('bytes', $page['truncatedBy']);
+                self::assertSame($offset + count($page['matches']), $page['nextOffset']);
+                self::assertFalse($page['scanComplete']);
+            } else {
+                self::assertNull($page['nextOffset']);
+                self::assertTrue($page['scanComplete']);
+            }
+            $offset = $page['nextOffset'];
+            $pages++;
+            self::assertLessThanOrEqual(12, $pages, 'Every page must advance the search.');
+        } while ($offset !== null);
+
+        self::assertGreaterThan(1, $pages);
+        self::assertSame(range(1, 12), $foundLines);
+    }
+
+    public function testSearchGlobNarrowsSourcesWithoutChangingReadPermissions(): void
+    {
+        mkdir($this->root . '/docs/deep');
+        file_put_contents($this->root . '/docs/deep/c.md', 'needle nested');
+        $fs = new AiFileSystem($this->root, policy: new FileSystemPolicy(
+            ignore: ['vendor'],
+            searchable: ['docs/**'],
+        ));
+
+        $markdown = $fs->grep('needle', glob: '*.md');
+        self::assertSame(
+            ['docs/a.md', 'docs/deep/c.md'],
+            array_column($markdown['matches'], 'path'),
+        );
+        $text = $fs->grep('needle', glob: 'docs/**/*.txt');
+        self::assertSame(['docs/b.txt'], array_column($text['matches'], 'path'));
+        self::assertSame("beta\nneedle beta\n", $fs->read('docs/b.txt')['content']);
+        self::assertSame([], $fs->grep('needle', glob: 'vendor/**')['matches']);
+    }
+
+    public function testSearchReportsUnreadableOversizedFilesWithoutPartialScanning(): void
+    {
+        file_put_contents($this->root . '/docs/too-large.map', 'needle ' . str_repeat('x', 128));
+        $fs = new AiFileSystem($this->root, policy: new FileSystemPolicy(maxReadBytes: 64));
+
+        $page = $fs->grep('missing', 'docs');
+        self::assertSame([], $page['matches']);
+        self::assertSame(1, $page['skippedFiles']);
+        self::assertFalse($page['scanComplete']);
+        self::assertFalse($page['hasMore']);
+        self::assertNull($page['nextOffset']);
+
+        $oversized = $fs->grep('needle', 'docs/too-large.map');
+        self::assertSame([], $oversized['matches']);
+        self::assertSame(1, $oversized['skippedFiles']);
+        self::assertFalse($oversized['scanComplete']);
+    }
+
+    public function testSearchRejectsAnOversizedFirstRecordInsteadOfRepeatingAnEmptyPage(): void
+    {
+        $lines = array_fill(0, 41, str_repeat('x', 500));
+        $lines[20] = 'needle ' . str_repeat('x', 493);
+        file_put_contents($this->root . '/docs/context.md', implode("\n", $lines));
+        $fs = new AiFileSystem($this->root, policy: new FileSystemPolicy(maxOutputBytes: 1024));
+
+        $this->expectException(\RuntimeException::class);
+        $fs->grep('needle', 'docs/context.md', before: 20, after: 20);
+    }
+
+    public function testListPaginationHonorsEncodedByteBudgetAndAdvances(): void
+    {
+        mkdir($this->root . '/listing');
+        $expected = [];
+        for ($index = 0; $index < 12; $index++) {
+            $path = 'listing/' . str_repeat('f', 160) . '-' . $index . '.txt';
+            file_put_contents($this->root . '/' . $path, '');
+            $expected[] = $path;
+        }
+        sort($expected);
+        $policy = new FileSystemPolicy(maxOutputBytes: 1024);
+        $fs = new AiFileSystem($this->root, policy: $policy);
+        $offset = 0;
+        $found = [];
+        $pages = 0;
+
+        do {
+            $page = $fs->list('listing', offset: $offset, limit: 100);
+            self::assertLessThanOrEqual($policy->maxOutputBytes, strlen(Toolkit::jsonEncode($page)));
+            self::assertNotEmpty($page['items']);
+            $found = [...$found, ...array_column($page['items'], 'path')];
+            if ($page['hasMore']) {
+                self::assertSame('bytes', $page['truncatedBy']);
+                self::assertTrue($page['truncated']);
+                self::assertSame($offset + count($page['items']), $page['nextOffset']);
+            } else {
+                self::assertNull($page['nextOffset']);
+            }
+            $offset = $page['nextOffset'];
+            $pages++;
+            self::assertLessThanOrEqual(12, $pages, 'Every list page must advance.');
+        } while ($offset !== null);
+
+        self::assertGreaterThan(1, $pages);
+        self::assertSame($expected, $found);
+    }
+
+    public function testReadLongLinePagesReassembleUtf8WithoutExceedingEncodedBudget(): void
+    {
+        $source = str_repeat('ä"\\🙂', 1000);
+        file_put_contents($this->root . '/docs/long.md', $source);
+        $policy = new FileSystemPolicy(maxOutputBytes: 1024);
+        $fs = new AiFileSystem($this->root, policy: $policy);
+        $startLine = 1;
+        $startByte = 0;
+        $reassembled = '';
+        $pages = 0;
+
+        do {
+            $page = $fs->read('docs/long.md', $startLine, 1, $startByte);
+            self::assertLessThanOrEqual($policy->maxOutputBytes, strlen(Toolkit::jsonEncode($page)));
+            self::assertSame(hash('sha256', $source), $page['contentHash']);
+            self::assertSame($startByte, $page['startByte']);
+            self::assertSame(1, preg_match('//u', $page['content']));
+            self::assertNotSame('', $page['content']);
+            $reassembled .= $page['content'];
+            if ($page['hasMore']) {
+                self::assertTrue($page['truncated']);
+                self::assertSame('bytes', $page['truncatedBy']);
+                self::assertSame(1, $page['nextStartLine']);
+                self::assertGreaterThan($startByte, $page['nextStartByte']);
+            } else {
+                self::assertNull($page['nextStartLine']);
+                self::assertNull($page['nextStartByte']);
+            }
+            $startLine = $page['nextStartLine'];
+            $startByte = $page['nextStartByte'];
+            $pages++;
+            self::assertLessThan(100, $pages, 'Every read page must advance.');
+        } while ($startLine !== null);
+
+        self::assertGreaterThan(1, $pages);
+        self::assertSame($source, $reassembled);
+    }
+
+    public function testReadLineWindowsResumeAndKeepExistingNewlineNormalization(): void
+    {
+        $source = "alpha\r\nbeta\rgamma\nδelta";
+        file_put_contents($this->root . '/docs/windows.md', $source);
+        $fs = new AiFileSystem($this->root);
+
+        $first = $fs->read('docs/windows.md', 1, 2);
+        self::assertSame("alpha\nbeta", $first['content']);
+        self::assertSame(1, $first['startLine']);
+        self::assertSame(2, $first['endLine']);
+        self::assertSame(4, $first['totalLines']);
+        self::assertTrue($first['hasMore']);
+        self::assertSame(3, $first['nextStartLine']);
+        self::assertSame(0, $first['nextStartByte']);
+        self::assertSame(hash('sha256', $source), $first['contentHash']);
+
+        $second = $fs->read('docs/windows.md', $first['nextStartLine'], 2, $first['nextStartByte']);
+        self::assertSame("gamma\nδelta", $second['content']);
+        self::assertFalse($second['hasMore']);
+        self::assertNull($second['nextStartLine']);
+        self::assertNull($second['nextStartByte']);
+        self::assertSame('needle alpha', $fs->read('docs/a.md', 2, 1)['content']);
+    }
+
+    public function testReadRejectsOffsetsInsideUtf8Characters(): void
+    {
+        file_put_contents($this->root . '/docs/offset.md', 'ähello');
+        $fs = new AiFileSystem($this->root);
+        self::assertSame('hello', $fs->read('docs/offset.md', 1, 1, 2)['content']);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $fs->read('docs/offset.md', 1, 1, 1);
+    }
+
+    public function testFilesystemToolSchemasExposeRequiredWindowAndGlobParameters(): void
+    {
+        $context = new AiContext();
+        new AiFileSystem(context: $context, id: 'bounded');
+        $schemas = [];
+        foreach ($context->getToolSet(AiFileSystemToolSet::class)->getTools() as $tool) {
+            $schemas[$tool->name()] = $tool->toArray()['parameters'];
+        }
+
+        self::assertSame('string', $schemas['filesystem_grep']['properties']['glob']['type']);
+        self::assertContains('glob', $schemas['filesystem_grep']['required']);
+        self::assertSame('integer', $schemas['filesystem_read']['properties']['startByte']['type']);
+        self::assertContains('startByte', $schemas['filesystem_read']['required']);
     }
 }

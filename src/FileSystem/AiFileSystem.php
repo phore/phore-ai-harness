@@ -11,6 +11,7 @@ use Phore\AiHarness\AiContext;
 use Phore\AiHarness\Edit\TextEditEngine;
 use Phore\AiHarness\FileSystem\Dto\FileChange;
 use Phore\AiHarness\FileSystem\Helper\ChangeSetTracker;
+use Phore\AiHarness\FileSystem\Helper\OutputWindow;
 use RuntimeException;
 use Throwable;
 
@@ -346,11 +347,16 @@ final class AiFileSystem
     }
 
     /**
-     * List virtual filesystem entries with bounded offset/limit pagination.
+     * List virtual entries, bounded by both record count and serialized bytes.
      *
-     * @return array{items: list<array<string, mixed>>, offset: int, nextOffset: ?int}
+     * @param string $path Virtual directory or file; an empty string selects the root.
+     * @param bool $recursive Include descendants of directories.
+     * @param int $offset Zero-based entry offset; use nextOffset to continue.
+     * @param int $limit Requested entries, capped by FileSystemPolicy::maxListLimit.
+     * @return array<string, mixed> Entries and explicit pagination/truncation metadata.
+     * @throws RuntimeException If one entry cannot fit the configured output budget.
      * @example $page = $fs->list('app/src', recursive: true, limit: 50);
-     * @see grep()
+     * @see FileSystemPolicy::$maxOutputBytes
      */
     public function list(string $path = '', bool $recursive = false, int $offset = 0, int $limit = 50): array
     {
@@ -358,43 +364,71 @@ final class AiFileSystem
         $limit = max(1, min($this->policy->maxListLimit, $limit));
         $items = [];
         $seen = 0;
-        $hasMore = false;
+        $reason = null;
+        $page = static fn (array $rows, ?string $reason): array => [
+            'items' => $rows,
+            'offset' => $offset,
+            'nextOffset' => $reason === null ? null : $offset + count($rows),
+            'hasMore' => $reason !== null,
+            'truncated' => $reason !== null,
+            'truncatedBy' => $reason,
+        ];
 
+        // Erst ein weiterer Eintrag beweist, dass eine Folgeseite existiert.
         foreach ($this->entries($path, $recursive) as $entry) {
             if ($seen++ < $offset) {
                 continue;
             }
             if (count($items) >= $limit) {
-                $hasMore = true;
+                $reason = 'results';
                 break;
             }
-            $items[] = $entry;
+            $candidate = [...$items, $entry];
+            if (OutputWindow::jsonBytes($page($candidate, 'results')) > $this->policy->maxOutputBytes - 64) {
+                if ($items === []) {
+                    throw new RuntimeException('AI filesystem list entry exceeds output budget: ' . $entry['path'] . '; narrow the path or increase maxOutputBytes.');
+                }
+                $reason = 'bytes';
+                break;
+            }
+            $items = $candidate;
         }
 
-        return [
-            'items' => $items,
-            'offset' => $offset,
-            'nextOffset' => $hasMore ? $offset + count($items) : null,
-        ];
+        return $this->boundedResult($page($items, $reason), 'list', $path);
     }
 
     /**
-     * Search literal text in searchable UTF-8 files and return line context.
+     * Search literal text and return bounded windows around the first match per line.
      *
-     * @return array{matches: list<array<string, mixed>>, offset: int, nextOffset: ?int}
-     * @example $matches = $fs->grep('deprecatedMethod', 'app/src', before: 2, after: 2);
+     * Context defaults to zero. Every displayed line and the complete serialized
+     * response are bounded by the host policy. Offsets continue to count matching
+     * lines, not individual occurrences. The optional glob only narrows read access.
+     *
+     * @param string $query Non-empty UTF-8 literal, matched case-sensitively.
+     * @param string $path Virtual directory or file; empty selects the root.
+     * @param int $before Context lines before each match, clamped to 0..20.
+     * @param int $after Context lines after each match, clamped to 0..20.
+     * @param int $offset Zero-based matching-line offset; continue with nextOffset.
+     * @param int $limit Requested matching lines, capped by maxSearchResults.
+     * @param string $glob Empty for all allowed files; basename glob or rooted virtual-path glob.
+     * @return array<string, mixed> Matches, byte positions, pagination and scan completeness.
+     * @throws InvalidArgumentException If the query is empty or invalid UTF-8.
+     * @throws RuntimeException If one result cannot fit the configured output budget.
+     * @example $matches = $fs->grep('cdn.leuffen.de', 'docs', glob: '*.md');
      * @see read()
+     * @see FileSystemPolicy::$maxSearchLineBytes
      */
     public function grep(
         string $query,
         string $path = '',
-        int $before = 2,
-        int $after = 2,
+        int $before = 0,
+        int $after = 0,
         int $offset = 0,
         int $limit = 20,
+        string $glob = '',
     ): array {
-        if ($query === '') {
-            throw new InvalidArgumentException('AI filesystem grep query must not be empty.');
+        if ($query === '' || preg_match('//u', $query) !== 1) {
+            throw new InvalidArgumentException('AI filesystem grep query must be non-empty UTF-8 text.');
         }
 
         $before = max(0, min(20, $before));
@@ -403,61 +437,84 @@ final class AiFileSystem
         $limit = max(1, min($this->policy->maxSearchResults, $limit));
         $matches = [];
         $seen = 0;
-        $hasMore = false;
+        $skippedFiles = 0;
+        $reason = null;
+        $page = static fn (array $rows, ?string $reason, int $skipped): array => [
+            'matches' => $rows,
+            'offset' => $offset,
+            'nextOffset' => $reason === null ? null : $offset + count($rows),
+            'hasMore' => $reason !== null,
+            'truncated' => $reason !== null,
+            'truncatedBy' => $reason,
+            'skippedFiles' => $skipped,
+            'scanComplete' => $reason === null && $skipped === 0,
+        ];
 
+        // Der Suchfilter kann die bestehende Lese-Policy nur weiter einschränken.
         foreach ($this->files($path) as [$virtualPath, $realPath]) {
-            if (!$this->canSearch($virtualPath)) {
+            if (!$this->policy->isSearchable($virtualPath, $glob)) {
                 continue;
             }
             try {
                 $content = $this->readTextFile($realPath, $virtualPath);
             } catch (RuntimeException) {
+                $skippedFiles++;
                 continue;
             }
             $this->runHooks('read', new FileOperationContext($this->id, 'read', $virtualPath, $realPath, null, null));
             $lines = preg_split('/\R/u', $content);
             if ($lines === false) {
+                $skippedFiles++;
                 continue;
             }
 
+            // Trefferzeilen bleiben die Paginationseinheit, auch bei mehreren Vorkommen.
             foreach ($lines as $index => $line) {
-                if (!str_contains($line, $query)) {
-                    continue;
-                }
-                if ($seen++ < $offset) {
+                $matchOffset = strpos($line, $query);
+                if ($matchOffset === false || $seen++ < $offset) {
                     continue;
                 }
                 if (count($matches) >= $limit) {
-                    $hasMore = true;
+                    $reason = 'results';
                     break 2;
                 }
-
-                $start = max(0, $index - $before);
-                $end = min(count($lines) - 1, $index + $after);
-                $matches[] = [
-                    'path' => $virtualPath,
-                    'line' => $index + 1,
-                    'excerptStartLine' => $start + 1,
-                    'excerpt' => implode("\n", array_slice($lines, $start, $end - $start + 1)),
-                ];
+                $match = $this->grepMatch($virtualPath, $lines, $index, $matchOffset, strlen($query), $before, $after);
+                $candidate = [...$matches, $match];
+                // Reserve für finale Metadaten; auch JSON-Escaping zählt zum Budget.
+                if (OutputWindow::jsonBytes($page($candidate, 'results', PHP_INT_MAX)) > $this->policy->maxOutputBytes - 64) {
+                    if ($matches === []) {
+                        throw new RuntimeException('AI filesystem grep result exceeds output budget: ' . $virtualPath . '; reduce before/after or increase maxOutputBytes.');
+                    }
+                    $reason = 'bytes';
+                    break 2;
+                }
+                $matches = $candidate;
             }
         }
 
-        return [
-            'matches' => $matches,
-            'offset' => $offset,
-            'nextOffset' => $hasMore ? $offset + count($matches) : null,
-        ];
+        return $this->boundedResult($page($matches, $reason, $skippedFiles), 'grep', $path);
     }
 
     /**
-     * Read a bounded line range from a searchable UTF-8 file.
+     * Read a line window with a hard serialized-byte budget and UTF-8-safe continuation.
      *
-     * @return array{path: string, startLine: int, endLine: int, totalLines: int, content: string}
+     * startByte is a zero-based byte offset inside startLine, not in the original
+     * file. Line separators are normalized to LF as before. Follow nextStartLine
+     * and nextStartByte until they are null. Each call reads the current file;
+     * contentHash identifies that version but does not create a stored snapshot.
+     *
+     * @param string $path Searchable virtual file.
+     * @param int $startLine One-based first line, clamped to at least one.
+     * @param int $lineCount Maximum requested lines, clamped to 1..1000.
+     * @param int $startByte Zero for an ordinary read; must be a UTF-8 boundary.
+     * @return array<string, mixed> Pure file content, positions, continuation and hash.
+     * @throws InvalidArgumentException If startByte is outside the line or splits UTF-8.
+     * @throws RuntimeException If the file cannot be read or the result cannot fit.
      * @example $source = $fs->read('src/Service.php', startLine: 40, lineCount: 80);
      * @see grep()
+     * @see FileSystemPolicy::$maxOutputBytes
      */
-    public function read(string $path, int $startLine = 1, int $lineCount = 200): array
+    public function read(string $path, int $startLine = 1, int $lineCount = 200, int $startByte = 0): array
     {
         [$virtualPath, $realPath] = $this->resolveFile($path);
         if (!$this->canSearch($virtualPath)) {
@@ -469,20 +526,105 @@ final class AiFileSystem
         if ($lines === false) {
             throw new RuntimeException('Cannot split AI filesystem file into lines: ' . $virtualPath);
         }
-
         $startLine = max(1, $startLine);
         $lineCount = max(1, min(1000, $lineCount));
+        $firstLine = $lines[$startLine - 1] ?? '';
+        if ($startByte < 0 || $startByte > strlen($firstLine) || preg_match('//u', substr($firstLine, $startByte)) !== 1) {
+            throw new InvalidArgumentException('AI filesystem read startByte must be a UTF-8 boundary within line ' . $startLine . ': ' . $virtualPath);
+        }
+
+        // Die Byteposition bezieht sich auf die erste Zeile vor der LF-Normalisierung.
         $slice = array_slice($lines, $startLine - 1, $lineCount);
-        $endLine = $slice === [] ? $startLine - 1 : $startLine + count($slice) - 1;
+        if ($slice !== []) {
+            $slice[0] = substr($slice[0], $startByte);
+        }
+        $selected = implode("\n", $slice);
+        $selectionEndLine = $startLine + count($slice) - 1;
+        $totalLines = count($lines);
+        $contentHash = hash('sha256', $content);
+        $wrap = static function (string $prefix) use ($virtualPath, $startLine, $startByte, $selected, $selectionEndLine, $totalLines, $contentHash): array {
+            $partial = strlen($prefix) < strlen($selected);
+            $endLine = $selectionEndLine;
+            $nextLine = $selectionEndLine < $totalLines ? $selectionEndLine + 1 : null;
+            $nextByte = $nextLine === null ? null : 0;
+            if ($partial) {
+                // Fortsetzung mitten in einer Zeile; ausgegebene Bytes nie erneut senden.
+                $nextLine = $startLine + substr_count($prefix, "\n");
+                $lastNewline = strrpos($prefix, "\n");
+                $nextByte = $lastNewline === false
+                    ? $startByte + strlen($prefix)
+                    : strlen($prefix) - $lastNewline - 1;
+                $endLine = $prefix === '' || str_ends_with($prefix, "\n") ? $nextLine - 1 : $nextLine;
+            }
+
+            return [
+                'path' => $virtualPath,
+                'startLine' => $startLine,
+                'endLine' => $endLine,
+                'totalLines' => $totalLines,
+                'content' => $prefix,
+                'startByte' => $startByte,
+                'nextStartLine' => $nextLine,
+                'nextStartByte' => $nextByte,
+                'hasMore' => $nextLine !== null,
+                'truncated' => $partial || $nextLine !== null,
+                'truncatedBy' => $partial ? 'bytes' : ($nextLine !== null ? 'lines' : null),
+                'contentHash' => $contentHash,
+            ];
+        };
+
+        $result = OutputWindow::fitPrefix($selected, $this->policy->maxOutputBytes, $wrap, $virtualPath);
         $this->runHooks('read', new FileOperationContext($this->id, 'read', $virtualPath, $realPath, null, null));
 
+        return $this->boundedResult($result, 'read', $virtualPath);
+    }
+
+    /** Build display windows without losing the position of a late literal match. */
+    private function grepMatch(string $path, array $lines, int $index, int $matchOffset, int $matchLength, int $before, int $after): array
+    {
+        $start = max(0, $index - $before);
+        $end = min(count($lines) - 1, $index + $after);
+        $excerpt = [];
+        $clippedLines = [];
+        for ($lineIndex = $start; $lineIndex <= $end; $lineIndex++) {
+            $line = $lines[$lineIndex];
+            $window = OutputWindow::around(
+                $line,
+                $lineIndex === $index ? $matchOffset : 0,
+                $lineIndex === $index ? $matchLength : 0,
+                $this->policy->maxSearchLineBytes,
+            );
+            $excerpt[] = $window['text'];
+            if ($window['truncated']) {
+                $clippedLines[] = [
+                    'line' => $lineIndex + 1,
+                    'startByte' => $window['startByte'],
+                    'endByte' => $window['endByte'],
+                    'totalBytes' => strlen($line),
+                ];
+            }
+        }
+
         return [
-            'path' => $virtualPath,
-            'startLine' => $startLine,
-            'endLine' => $endLine,
-            'totalLines' => count($lines),
-            'content' => implode("\n", $slice),
+            'path' => $path,
+            'line' => $index + 1,
+            'excerptStartLine' => $start + 1,
+            'excerpt' => implode("\n", $excerpt),
+            'matchByteOffset' => $matchOffset,
+            'matchByteLength' => $matchLength,
+            'excerptTruncated' => $clippedLines !== [],
+            'clippedLines' => $clippedLines,
         ];
+    }
+
+    /** Check the final envelope as well as the data accumulated above. */
+    private function boundedResult(array $result, string $operation, string $path): array
+    {
+        if (OutputWindow::jsonBytes($result) > $this->policy->maxOutputBytes) {
+            throw new RuntimeException('AI filesystem ' . $operation . ' result exceeds maxOutputBytes for: ' . ($path === '' ? '.' : $path));
+        }
+
+        return $result;
     }
 
     /**
