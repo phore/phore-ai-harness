@@ -7,11 +7,11 @@ namespace Phore\AiHarness\Usage;
 use InvalidArgumentException;
 
 /**
- * Approximate text-token prices, USD per million tokens (snapshot 2026-11-25; GPT-6.2 checked 2026-12-01).
+ * Approximate text-token prices, USD per million tokens (snapshot 2026-11-25; current GPT-6 family checked 2026-12-01).
  * Sources: https://developers.openai.com/api/docs/pricing and model pages.
  * GPT-6, GPT-5.6 and GPT-5.5 use long-context standard rates conservatively.
- * GPT-6.2 Astra/Sol long-context rates apply above 272,000 input tokens at OpenAI;
- * this estimator deliberately uses them for all requests to those models.
+ * GPT-6.2 Astra/Sol, GPT-6.1 Terra and GPT-6 Luna long-context rates apply
+ * above 272,000 input tokens; this estimator uses them for all requests.
  * Other exact entries use published standard rates. See README for the policy.
  * Excludes tool fees, image/audio generation, taxes and service-tier adjustments.
  */
