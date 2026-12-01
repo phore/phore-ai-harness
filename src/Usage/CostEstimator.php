@@ -7,10 +7,12 @@ namespace Phore\AiHarness\Usage;
 use InvalidArgumentException;
 
 /**
- * Approximate text-token prices, USD per million tokens (checked 2026-11-25).
+ * Approximate text-token prices, USD per million tokens (snapshot 2026-11-25; current GPT-6 family checked 2026-12-01).
  * Sources: https://developers.openai.com/api/docs/pricing and model pages.
  * GPT-6, GPT-5.6 and GPT-5.5 use long-context standard rates conservatively.
- * Other exact entries use standard model-page rates. See README for the policy.
+ * GPT-6.2 Astra/Sol, GPT-6.1 Terra and GPT-6 Luna long-context rates apply
+ * above 272,000 input tokens; this estimator uses them for all requests.
+ * Other exact entries use published standard rates. See README for the policy.
  * Excludes tool fees, image/audio generation, taxes and service-tier adjustments.
  */
 final class CostEstimator
@@ -23,6 +25,9 @@ final class CostEstimator
     private const MODEL_PRICES_PER_MILLION_TOKENS_USD = [
         'gpt-6.2-astra' => ['input' => 16.000, 'cachedInput' => 0.800, 'output' => 60.00],
         'gpt-6.2-sol' => ['input' => 4.000, 'cachedInput' => 0.200, 'output' => 15.00],
+        'gpt-6.2-astra-law' => ['input' => 8.000, 'cachedInput' => 0.400, 'output' => 40.00],
+        'gpt-6.2-astra-healthcare' => ['input' => 8.000, 'cachedInput' => 0.400, 'output' => 40.00],
+        'gpt-6.2-sol-healthcare' => ['input' => 2.000, 'cachedInput' => 0.100, 'output' => 10.00],
         'gpt-6.1-terra' => ['input' => 2.000, 'cachedInput' => 0.100, 'output' => 7.50],
         'gpt-6-sol' => ['input' => 4.000, 'cachedInput' => 0.400, 'output' => 15.00],
         'gpt-6-cyber' => ['input' => 20.000, 'cachedInput' => 2.000, 'output' => 100.00],
