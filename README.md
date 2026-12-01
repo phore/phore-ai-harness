@@ -722,9 +722,12 @@ Reading stats returns a detached snapshot and never clears the counters.
 State lasts for the PHP runtime (one request in typical PHP-FPM, whole execution
 in CLI/long-lived workers); separate processes are not combined.
 
-`Phore\AiHarness\Usage\CostEstimator` uses a price snapshot checked on 2026-11-25.
+`Phore\AiHarness\Usage\CostEstimator` uses a price snapshot checked on 2026-11-25;
+GPT-6.2 prices were rechecked on 2026-12-01.
 Sources: [OpenAI pricing](https://developers.openai.com/api/docs/pricing)
-(including GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Terra and GPT-6 Luna),
+(including specialized model configurations, GPT-6.1 Terra and GPT-6 Luna),
+[GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra),
+[GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol),
 [GPT-5.5](https://developers.openai.com/api/docs/models/gpt-5.5),
 [GPT-5.5 Pro](https://developers.openai.com/api/docs/models/gpt-5.5-pro),
 [GPT-5.4](https://developers.openai.com/api/docs/models/gpt-5.4),
@@ -755,6 +758,9 @@ Sources: [OpenAI pricing](https://developers.openai.com/api/docs/pricing)
 | gpt-6.1-terra | 2 | 0.1 | 7.5 |
 | gpt-6.2-astra | 16 | 0.8 | 60 |
 | gpt-6.2-sol | 4 | 0.2 | 15 |
+| gpt-6.2-astra-law | 8 | 0.4 | 40 |
+| gpt-6.2-astra-healthcare | 8 | 0.4 | 40 |
+| gpt-6.2-sol-healthcare | 2 | 0.1 | 10 |
 | gpt-6-astra | 20 | 2 | 75 |
 | gpt-6.1-sol | 4 | 0.2 | 15 |
 | gpt-6-luna | 0.2 | 0.02 | 0.75 |
@@ -764,10 +770,19 @@ Sources: [OpenAI pricing](https://developers.openai.com/api/docs/pricing)
 
 GPT-6.2 Astra/Sol, GPT-6 Astra/Sol/Luna, GPT-6.1 Sol/Terra, GPT-5.6
 Sol/Terra/Luna and GPT-5.5 deliberately use their higher long-context standard
-rates even for short requests. Other named entries use published standard rates. These are budgeting estimates, not exact billing. For short-context Standard
-requests, GPT-6.2 Astra costs 8 / 0.4 / 40 and GPT-6.2 Sol costs 2 / 0.1 / 10
-USD per million input / cached input / output tokens. Specialized models may
-require additional provider access; promotional prices can change.
+rates even for short requests. Other named entries use published standard rates.
+These are budgeting estimates, not exact billing. For GPT-6.2 Astra and Sol,
+OpenAI applies long-context rates to the entire request when input exceeds
+272,000 tokens (including cached input). Input and cached input rates double;
+output rates increase by 50%. For short-context Standard requests, Astra costs
+8 / 0.4 / 40 and Sol costs 2 / 0.1 / 10 USD per million input / cached input /
+output tokens. The estimator does not switch rates at this threshold.
+The specialized GPT-6.2 Law and Healthcare entries use published Standard
+promotional prices, available at least through 2026-12-31. Specialized models
+may require additional provider access; promotional prices can change.
+Fast and Ultrafast are not priced by the estimator. For GPT-6.2 Astra/Sol,
+Ultrafast costs three times the corresponding Standard rate through 2027-02-28,
+then six times that rate starting 2027-03-01 (Pacific time).
 
 Resolution order: explicit model/override, dated snapshot, then case-insensitive
 regex matching of complete name segments separated by `- _ . / :`.
