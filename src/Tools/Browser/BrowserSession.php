@@ -41,7 +41,7 @@ final class BrowserSession
      * Configure the optional integration without loading its driver or connecting.
      *
      * @param string $endpoint Browserless ws(s) URL or Chromium http(s) discovery origin.
-     * @param list<string> $allowedOrigins Exact http(s) origins for navigation and the default map loader.
+     * @param list<string> $allowedOrigins HTTP(S) origins, leading host wildcards (e.g. https://*.example.com), or '*' for any HTTP(S) origin.
      * @param (Closure(string): void)|null $beforeNavigate Optional preview preparation hook.
      * @param (Closure(string): string)|null $sourceMapLoader Authorized external-map loader override.
      * @throws \InvalidArgumentException If no valid allowed origins are configured.
@@ -62,10 +62,17 @@ final class BrowserSession
             if (!is_string($origin)) {
                 throw new \InvalidArgumentException('Allowed origins must be strings.');
             }
+            if ($origin === '*') {
+                $this->origins[] = '*';
+                continue;
+            }
             $normalized = self::origin($origin);
             $parts = parse_url($origin);
             if (!in_array($parts['path'] ?? '', ['', '/'], true) || isset($parts['query']) || isset($parts['fragment'])) {
                 throw new \InvalidArgumentException('Allowed origins must contain only scheme, host and optional port.');
+            }
+            if (str_contains($normalized, '*') && !preg_match('~\Ahttps?://\*\.(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?::[0-9]+)?\z~', $normalized)) {
+                throw new \InvalidArgumentException('Use a leading wildcard on a domain such as https://*.example.com.');
             }
             $this->origins[] = $normalized;
         }
@@ -697,6 +704,9 @@ final class BrowserSession
     private function allowedUrl(string $url): string
     {
         if (str_starts_with($url, '/') && !str_starts_with($url, '//')) {
+            if (str_contains($this->origins[0], '*')) {
+                throw new RecoverableToolException('Use an absolute URL when the first allowed origin is a wildcard.');
+            }
             $url = $this->origins[0] . $url;
         }
         try {
@@ -704,10 +714,22 @@ final class BrowserSession
         } catch (\InvalidArgumentException $error) {
             throw new RecoverableToolException('Use an allowed http(s) preview URL.', previous: $error);
         }
-        if (!in_array($origin, $this->origins, true)) {
-            throw new RecoverableToolException('URL origin is not allowed for this browser session.');
+        foreach ($this->origins as $allowed) {
+            if ($allowed === '*') {
+                return $url;
+            }
+            if (!str_contains($allowed, '*')) {
+                if ($origin === $allowed) {
+                    return $url;
+                }
+                continue;
+            }
+            $pattern = str_replace('\\*', '(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)*[a-z0-9](?:[a-z0-9-]*[a-z0-9])?', preg_quote($allowed, '~'));
+            if (preg_match('~\A' . $pattern . '\z~', $origin)) {
+                return $url;
+            }
         }
-        return $url;
+        throw new RecoverableToolException('URL origin is not allowed for this browser session.');
     }
 
     private static function origin(string $url): string
