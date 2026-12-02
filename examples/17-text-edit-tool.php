@@ -52,12 +52,13 @@ echo $message . PHP_EOL;
 echo $draft->getContent() . PHP_EOL; // Expected: Welcome to our practice.
 echo $draft->getOriginalContent() . PHP_EOL; // Welcome to our practce.
 
-// 3. Edit without a conversational reply. do() returns a success flag.
-$ok = phore_ai_do([
+// 3. Execute an edit with explicit task completion.
+$result = phore_ai_task([
     'Rewrite draft as a short, friendly greeting.',
     $draft,
 ]);
-var_dump($ok);
+echo $result->status . ': ' . $result->summary . PHP_EOL;
+print_r($result->blockers);
 echo $draft->getContent() . PHP_EOL;
 
 // 4. Edit multiple texts in one task and return a typed report instead of the

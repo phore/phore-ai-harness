@@ -58,7 +58,7 @@ Use the helpers for isolated one- or two-shot work:
 | Function | Purpose |
 | --- | --- |
 | `phore_ai_text()` | generate or edit text |
-| `phore_ai_do()` | perform a work step without returning user-facing text |
+| `phore_ai_task()` | execute multi-step tool work until explicit completion |
 | `phore_ai_choice()` / `phore_ai_choices()` | select one or several values |
 | `phore_ai_yes_no()` | boolean decision, optionally `null` |
 | `phore_ai_rank()` / `phore_ai_score()` | rank values or return a `0.0..1.0` score |
@@ -114,11 +114,12 @@ echo $draft->getContent(); // Expected: Welcome to our practice.
 echo $draft->getOriginalContent(); // Welcome to our practce.
 ```
 
-When no conversational reply is needed, use the same editable input with
-`phore_ai_do()`. It returns a boolean success flag, not the edited text:
+For an edit task with explicit completion, use the same editable input with
+`phore_ai_task()`. It returns status, summary and blockers:
 
 ```php
-$ok = phore_ai_do(['Rewrite draft as a friendly greeting.', $draft]);
+$result = phore_ai_task(['Rewrite draft as a friendly greeting.', $draft]);
+echo $result->status . ': ' . $result->summary;
 echo $draft->getContent();
 ```
 
@@ -133,7 +134,7 @@ texts and also return a useful result for the application. For example, a
 website editor can update an introduction, footer and contact section in the
 same AI task, while returning a completion report for a UI or another process.
 The edited text stays in each input object; the response can be a message
-(`phore_ai_text()`), a success flag (`phore_ai_do()`), or a typed DTO
+(`phore_ai_text()`), a task result (`phore_ai_task()`), or a typed DTO
 (`phore_ai_struct()`). No need to return complete texts inside the DTO or parse
 them out of the model's explanation.
 
@@ -194,11 +195,14 @@ The functional API can share a conversation by repeating exactly the same
 use Phore\AiHarness\PromptType\FilePrompt;
 use Phore\AiHarness\ToolType\WebAccessTool;
 
-phore_ai_do([
+$result = phore_ai_task([
     'Verify the claims in this file against current web sources.',
     FilePrompt::fromFile('/path/to/File.pdf'),
     new WebAccessTool(),
-], throw: true, options: ['ai_context' => 'article-review']);
+], options: ['ai_context' => 'article-review']);
+if ($result->status !== 'completed') {
+    throw new RuntimeException($result->summary . ': ' . implode('; ', $result->blockers));
+}
 
 $correct = phore_ai_yes_no(
     'Are the central claims in the previously checked article correct?',
@@ -223,7 +227,10 @@ $context = new AiContext(prompts: [
     new WebAccessTool(),
 ]);
 
-$context->do('Verify the claims in this file against current web sources.', throw: true);
+$result = $context->task('Verify the claims in this file against current web sources.');
+if ($result->status !== 'completed') {
+    throw new RuntimeException($result->summary . ': ' . implode('; ', $result->blockers));
+}
 $context->setCheckpoint('verified');
 $correct = $context->yesNo('Are the central claims in the checked article correct?');
 $summary = $context->text('Summarize the corrections that are needed.');
@@ -306,7 +313,8 @@ $fileSystem = new AiFileSystem(
     ),
 );
 
-$context->do('Correct spelling in docs/contact.md.', throw: true);
+$result = $context->task('Correct spelling in docs/contact.md.');
+echo $result->status . ': ' . $result->summary;
 $changes = $fileSystem->getChangeSet(); // FileChange DTOs with old/new contents.
 ```
 
@@ -478,7 +486,7 @@ string literals for text. See the
 [context guide](docs/ai-context.md#best-practice-abgleich-und-grenzen) for the
 OpenAI guidance, Pi source comparison and production reports behind these choices.
 
-### Callbacks and `do()`
+### Callbacks and explicit task completion
 
 `CallbackTool` is just another prepared tool on the context:
 
@@ -492,13 +500,24 @@ $context = new AiContext(prompts: [
     ),
 ]);
 
-$context->do('Load customer C-1001 and retain the relevant facts.', throw: true);
+$result = $context->task('Load customer C-1001 and retain the relevant facts.');
+if ($result->status !== 'completed') {
+    throw new RuntimeException($result->summary . ': ' . implode('; ', $result->blockers));
+}
 $status = $context->text('What is the customer status?');
 ```
 
-`do()` is useful when the work or tool side effect matters but no text result is
-needed yet. `RecoverableToolException` is the only callback failure returned to
-the model as retryable tool feedback; other exceptions abort the run.
+Use `task()` for multi-step agent work, tool side effects and validation.
+Intermediate text does not finish the run: the model must call `finish_task`.
+The result contains `status` (`completed`, `partial`, `blocked`), `summary`
+and `blockers`. Only `completed` means all requested work is done. Missing
+completion triggers up to three automatic continuations without novel
+successful callbacks, then raises `TaskCompletionException`. An optional
+`beforeRequest` guard can cancel before requests and callbacks. Enable
+`debug_log` for progress events. See [Example 04](examples/04-task.php).
+
+`RecoverableToolException` is the only callback failure returned to the
+model as retryable tool feedback; other exceptions abort the run.
 
 ### Multimodal callback results
 

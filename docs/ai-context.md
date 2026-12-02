@@ -1,7 +1,7 @@
 # AI-Kontext, vorbereitete Prompts und gezielte Änderungen
 
 Verwende für normale Aufrufe weiterhin die globalen `phore_ai_*`-Funktionen.
-Ihre Signaturen und Rückgabewerte bleiben erhalten. Für zusammenhängende
+Für zusammenhängende
 Arbeitsschritte erhalten sie `options['ai_context']`. Alternativ kannst du
 `new AiContext()` erstellen und die entsprechenden Methoden direkt aufrufen.
 Beide Wege verwenden dieselben Traits und dieselbe Ausführungslogik.
@@ -11,66 +11,51 @@ voraus. Der Einstieg beginnt bewusst mit den globalen Helpern unter
 [`examples/01-basic-functions.php`](../examples/01-basic-functions.php).
 [`examples/02-context.php`](../examples/02-context.php) führt danach den
 expliziten `AiContext` mit Checkpoint, Rollback und State-Export/Import ein.
-Das fokussierte `do()`-Beispiel steht unter
-[`examples/04-do.php`](../examples/04-do.php).
+Das Task-Beispiel steht unter [`examples/04-task.php`](../examples/04-task.php).
 
-## Arbeitsschritte ohne Textausgabe
+## Mehrstufige Aufträge mit Task-Abschluss
 
-`do()` führt einen Arbeitsschritt im selben Conversation-Kontext aus, behält
-Tools, Reasoning, Logging und den neuen Response-Cursor, verwirft aber die
-eigentliche Textantwort. Dadurch können mehrere Vorarbeiten direkt vor einer
-späteren Ausgabe stehen:
+`task()` ist der Einstieg für Agent-Aufträge mit Tool Calls, Änderungen und
+Validierungen. `text()` bleibt für Antworten und Textgenerierung. Der
+Task-Loop endet nicht durch eine gewöhnliche Textantwort, sondern durch
+`finish_task`. Ohne Abschluss wird automatisch weitergearbeitet.
 
 ```php
 use Phore\AiHarness\AiContext;
 use Phore\AiHarness\ToolType\WebAccessTool;
 
-$context = new AiContext(
-    prompts: [new WebAccessTool()],
-    options: ['model' => 'gpt-5-mini'],
-);
+$context = new AiContext(prompts: [new WebAccessTool()]);
+$result = $context->task('Recherchiere Thema X und prüfe die Quellen auf Widersprüche.');
 
-$context->do('Recherchiere die aktuellen Fakten zu Thema X.');
-$context->do('Prüfe die gefundenen Fakten auf Widersprüche.');
-$result = $context->text('Fasse die geprüften Fakten kurz zusammen.');
-```
-
-Die globale Kurzform ist `phore_ai_do($prompts, $throw = false, $options = [])`;
-mit `options['ai_context']` teilt sie denselben Conversation-Cursor wie die
-anderen Helper.
-
-Standardmäßig liefert `do()` `true` bei fachlichem Erfolg und `false` bei
-einem fachlichen Misserfolg. Technische Fehler, ungültige Task-Contracts und
-Callback-Exceptions bleiben normale Exceptions. Mit `throw: true` wird ein
-fachlicher Misserfolg als `DoException` ausgegeben; alternativ kann eine
-Unterklasse angegeben werden. `DoException` besitzt dafür einen finalen
-Constructor, sodass jede Unterklasse automatisch denselben Datenvertrag erbt:
-
-```php
-use Phore\AiHarness\DoException;
-
-final class VerificationFailed extends DoException
-{
+if ($result->status === 'completed') {
+    $summary = $context->text('Fasse die geprüften Fakten kurz zusammen.');
+} else {
+    echo $result->summary;
+    print_r($result->blockers);
 }
-
-$context->do('Verifiziere die Quelle.', throw: true);
-$context->do('Verifiziere die Quelle.', throw: VerificationFailed::class);
 ```
 
-Die Exception enthält die vom Modell strukturiert gelieferten Felder
-`message`, `details` und `data`. Größere Begründungen oder relevante
-Textausschnitte gehören in `details`; `data` enthält kurze diagnostische
-Strings. Auf der niedrigeren `PhoreAi`-Fassade wird der Prompt wie gewohnt
-vorher mit `with()` gesetzt:
+| Status | Bedeutung |
+| --- | --- |
+| `completed` | Auftrag und Validierungen abgeschlossen. |
+| `partial` | Ausführbare Arbeiten erledigt; offene Punkte verbleiben. |
+| `blocked` | Auftrag kann nicht ausgeführt werden. |
 
-```php
-$ok = (new \Phore\AiHarness\PhoreAi())
-    ->with(new \Phore\AiHarness\PromptType\TextPrompt(
-        'Prüfe die Quelle.',
-        allowInstructions: true,
-    ))
-    ->do();
-```
+`TaskResultType` enthält `status`, `summary` und `blockers`. Der Status ist
+eine Modellbewertung; tatsächliche Tool-Effekte separat prüfen.
+Der Response-Cursor bleibt für Folgefragen erhalten.
+
+Bei fehlendem Abschluss erfolgen bis zu drei automatische Fortsetzungen ohne
+neue erfolgreiche Tool Calls. Danach `TaskCompletionException`.
+Normale Callback-Runden unterliegen ihrem separaten Limit. Provider- und
+Tool-Exceptions propagieren. `beforeRequest` prüft optional Cancellation
+oder Budget vor Requests und Callbacks; eine Exception beendet den Run.
+`debug_log` aktiviert `commentary`, `continuation` und `task_finish`.
+
+Globale Kurzform: `phore_ai_task($prompts, $options = [], $beforeRequest = null)`;
+`options['ai_context']` teilt den Conversation-Cursor mit anderen Helpern.
+`AiContextTrait::ai_task()` delegiert an den gebundenen Context. Low-Level:
+`PhoreAi::runTask()` mit vorher gesetzten Prompts und Tools.
 
 ## Einfache Entscheidungen und Klassifizierungen
 
@@ -229,11 +214,12 @@ echo $draft->getContent(); // Erwartet: Herzlich willkommen.
 echo $draft->getOriginalContent(); // Herzlich wilkommen.
 ```
 
-Falls keine Textantwort benötigt wird, kann derselbe Input mit
-`phore_ai_do()` bearbeitet werden. Der Rückgabewert ist ein Erfolgsstatus:
+Für einen Edit-Auftrag mit explizitem Abschluss denselben Input mit
+`phore_ai_task()` bearbeiten. Der Rückgabewert enthält Status und Summary:
 
 ```php
-$ok = phore_ai_do(['Formuliere draft freundlicher.', $draft]);
+$result = phore_ai_task(['Formuliere draft freundlicher.', $draft]);
+echo $result->status . ': ' . $result->summary;
 echo $draft->getContent();
 ```
 
@@ -801,7 +787,7 @@ $context = new AiContext(prompts: [
 $text = $context->text('Kläre fehlende Angaben bei Bedarf und schreibe den Text.');
 ```
 
-Context-Tools stehen bei `do()`, `text()`, `file()`, `struct()`, `structArray()`,
+Context-Tools stehen bei `task()`, `text()`, `file()`, `struct()`, `structArray()`,
 `image()`, `choice()`, `choices()`, `yesNo()`, `rank()` und `score()` zur Verfügung. Bei Objekt-Patches bleiben nur Tools gesperrt, die
 zusätzlich ausschließlich an diesen einzelnen `struct()`-Aufruf übergeben
 werden. Gleichnamige unterschiedliche `CallbackTool`-Instanzen werden

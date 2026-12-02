@@ -11,7 +11,6 @@ use Phore\AiHarness\Client\OpenAiClient;
 use Phore\AiHarness\Content\AiContent;
 use Phore\AiHarness\Content\AiContentResultSet;
 use Phore\AiHarness\Context\Helper\ConversationSigner;
-use Phore\AiHarness\Context\Traits\DoTrait;
 use Phore\AiHarness\Context\Traits\FileTrait;
 use Phore\AiHarness\Context\Traits\ImageTrait;
 use Phore\AiHarness\Context\Traits\SimpleTypesTrait;
@@ -53,7 +52,6 @@ final class AiContext
     private const STATE_VERSION = 2;
     private const STATE_PROVIDER = 'open_ai';
 
-    use DoTrait;
     use TextTrait;
     use FileTrait;
     use StructTrait;

@@ -93,7 +93,7 @@ final class PhoreAiTest extends TestCase
         (new PhoreAi('openai:test-key'))->runCastedArray('MissingOutputClass');
     }
 
-    public function testDoKeepsCompletedCursorAfterDecodeFailureAndResetsItBeforeAnotherOperation(): void
+    public function testCastedRunKeepsCompletedCursorAfterDecodeFailureAndResetsItBeforeAnotherOperation(): void
     {
         if (!function_exists('proc_open')) {
             self::markTestSkipped('proc_open is needed for the local HTTP fixture.');
@@ -140,7 +140,7 @@ final class PhoreAiTest extends TestCase
 
             // The existing fixture completes the callback, then returns non-JSON text.
             try {
-                $ai->do();
+                $ai->runCasted(\Phore\AiHarness\Result\ChoiceResultType::class);
                 self::fail('Expected local completion-report decoding to fail.');
             } catch (JsonException) {
                 self::assertSame('r_1', $ai->getLastResponseId());
@@ -153,10 +153,10 @@ final class PhoreAiTest extends TestCase
             self::assertSame('r_2', $resumed->getLastResponseId());
             self::assertSame(1, $executions);
 
-            // Even rejection before runCasted() must not expose the previous run's cursor.
+            // Rejection before a provider call must not expose the previous run's cursor.
             try {
-                $resumed->do(throw: stdClass::class);
-                self::fail('Expected an invalid failure exception class to be rejected.');
+                $resumed->runCasted('MissingOutputClass');
+                self::fail('Expected an invalid output class to be rejected.');
             } catch (InvalidArgumentException) {
                 self::assertNull($resumed->getLastResponseId());
             }

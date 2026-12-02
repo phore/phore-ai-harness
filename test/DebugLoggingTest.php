@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Phore\AiHarness\Test;
 
+use Phore\AiHarness\AiContext;
 use Phore\AiHarness\Client\AiRequestException;
+use Phore\AiHarness\Task\TaskCompletionException;
 use Phore\AiHarness\Client\OpenAiClient;
 use Phore\AiHarness\Helper\Toolkit;
 use Phore\AiHarness\Logging\ConsoleLogger;
@@ -130,6 +132,118 @@ final class DebugLoggingTest extends TestCase
         $logger = new RecordingDebugLogger();
         self::assertSame($plain->run(), $plain->withLogger($logger)->run());
         self::assertSame(12, $logger->stats()->tokens_total);
+    }
+
+    public function testTaskContinuesAfterCommentaryAndAcknowledgesFinish(): void
+    {
+        $logger = new RecordingDebugLogger();
+        $values = [];
+        $context = new AiContext(
+            prompts: new CallbackTool(static function (int $value) use (&$values): int {
+                $values[] = $value;
+                return $value;
+            }, name: 'sample'),
+            options: [
+                'client' => $this->client('finish-complete'),
+                'debug_log' => $logger,
+                'max_callback_rounds' => 2,
+            ],
+        );
+        $result = $context->task('Complete the task.');
+        self::assertSame('completed', $result->status);
+        self::assertSame('Task report', $result->summary);
+        self::assertSame([], $result->blockers);
+        self::assertSame([1], $values);
+        self::assertSame('r_4', $context->getResponseId());
+        self::assertSame(5, $logger->stats()->requests);
+        self::assertSame(2, $logger->stats()->tool_calls);
+        $commentary = array_values(array_filter($logger->events, fn (LogEvent $e) => $e->type === 'commentary'));
+        self::assertSame(['Work in progress 0', 'Work in progress 2'], array_column($commentary, 'message'));
+        $continuations = array_values(array_filter($logger->events, fn (LogEvent $e) => $e->type === 'continuation'));
+        self::assertSame([1, 1], array_map(fn (LogEvent $e) => $e->context['attempt'], $continuations));
+        self::assertCount(1, array_filter($logger->events, fn (LogEvent $e) => $e->type === 'task_finish'));
+    }
+
+    public function testIncompleteTaskOutcomesAreNotSuccess(): void
+    {
+        foreach (['partial', 'blocked'] as $status) {
+            $logger = new RecordingDebugLogger();
+            $ai = (new PhoreAi($this->client('finish-' . $status)))->withLogger($logger);
+            $result = $ai->runTask();
+            self::assertSame($status, $result->status);
+            self::assertSame(['Missing input'], $result->blockers);
+            self::assertSame('r_1', $ai->getLastResponseId());
+            self::assertSame($status, $logger->stats()->status);
+        }
+    }
+
+    public function testMissingFinishStopsWithoutLogging(): void
+    {
+        $ai = new PhoreAi($this->client('finish-missing'));
+        $this->expectException(TaskCompletionException::class);
+        $this->expectExceptionMessage('3 automatic continuations');
+        try {
+            $ai->runTask();
+        } finally {
+            self::assertNull($ai->getLastResponseId());
+        }
+    }
+
+    public function testRepeatedCallbackDoesNotResetContinuationLimit(): void
+    {
+        $logger = new RecordingDebugLogger();
+        $ai = (new PhoreAi($this->client('finish-repeat')))->withLogger($logger)->with(
+            new CallbackTool(static fn (int $value): int => $value, name: 'sample'),
+        );
+        $this->expectException(TaskCompletionException::class);
+        try {
+            $ai->runTask();
+        } finally {
+            self::assertSame(8, $logger->stats()->requests);
+            self::assertSame(4, $logger->stats()->tool_calls);
+            self::assertSame('failed', $logger->stats()->status);
+        }
+    }
+
+    public function testFinishAcknowledgementCannotExecuteAnotherTool(): void
+    {
+        $calls = 0;
+        $ai = (new PhoreAi($this->client('finish-after-ack')))->with(
+            new CallbackTool(static function (int $value) use (&$calls): int {
+                $calls++;
+                return $value;
+            }, name: 'sample'),
+        );
+        $this->expectException(TaskCompletionException::class);
+        try {
+            $ai->runTask();
+        } finally {
+            self::assertSame(0, $calls);
+            self::assertNull($ai->getLastResponseId());
+        }
+    }
+
+    public function testTaskCancellationGuardPreventsCallbackExecution(): void
+    {
+        $calls = 0;
+        $checks = 0;
+        $ai = (new PhoreAi($this->client('finish-repeat')))->with(
+            new CallbackTool(static function (int $value) use (&$calls): int {
+                $calls++;
+                return $value;
+            }, name: 'sample'),
+        );
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Task cancelled');
+        try {
+            $ai->runTask(beforeRequest: static function () use (&$checks): void {
+                if (++$checks >= 2) {
+                    throw new \RuntimeException('Task cancelled');
+                }
+            });
+        } finally {
+            self::assertSame(0, $calls);
+        }
     }
 
     public function testCorrectsExplicitRecoverableCallsAndAggregatesEveryRound(): void

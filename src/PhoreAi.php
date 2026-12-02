@@ -27,9 +27,10 @@ use Phore\AiHarness\OutputFormat\TextOutput;
 use Phore\AiHarness\PromptType\ImagePrompt;
 use Phore\AiHarness\PromptType\MultiPrompt;
 use Phore\AiHarness\PromptType\PromptType;
-use Phore\AiHarness\PromptType\AiInstruction;
-use Phore\AiHarness\Result\DoResultType;
 use Phore\AiHarness\Result\ImageResultType;
+use Phore\AiHarness\Result\TaskResultType;
+use Phore\AiHarness\Task\TaskCompletion;
+use Phore\AiHarness\Task\TaskCompletionException;
 use Phore\AiHarness\ToolType\CallbackRoundLimitException;
 use Phore\AiHarness\ToolType\CallbackTool;
 use Phore\AiHarness\ToolType\ImageGenerationTool;
@@ -287,70 +288,35 @@ final class PhoreAi
     }
 
     /**
-     * Execute the configured task for its side effects and conversation state.
+     * Execute a task until finish_task explicitly reports its outcome.
+     * Text-only responses trigger up to three automatic continuations without
+     * novel successful callbacks. The callback acknowledgement is completed
+     * before returning a resumable response ID. Other run modes are unchanged.
      *
-     * The final model response is a structured success/failure report instead of
-     * user-facing text. Tools and callback rounds behave exactly like run(). A
-     * false result is a fachlicher Misserfolg of an otherwise valid task;
-     * transport errors, task-contract errors and callback exceptions still
-     * propagate unchanged.
-     * A completed response cursor remains available when local report decoding
-     * fails; an operation that fails before completion leaves no new cursor.
-     *
-     * When $throw is true, failures raise DoException. A custom class must extend
-     * DoException and inherit its constructor unchanged so message, details and
-     * diagnostic data can be populated predictably.
-     *
-     * @param bool|class-string<DoException> $throw Return false on task failure,
-     *     throw DoException when true, or throw the supplied subclass.
-     * @return bool True only when the model reports the requested task completed.
-     * @throws DoException For a reported task failure when throwing is enabled.
-     * @throws InvalidArgumentException For an invalid custom exception class.
-     * @example $ok = $ai->with(new TextPrompt('Verify the source.', allowInstructions: true))->do();
-     * @example $ai->with(new TextPrompt('Verify the source.', allowInstructions: true))->do(throw: true);
-     * @see run()
-     * @see DoResultType
+     * @param callable(): void|null $beforeRequest Cancellation/budget guard before requests and callbacks.
+     * @return TaskResultType Model-reported completion, partial completion or blockage.
+     * @throws TaskCompletionException If the completion contract is not satisfied.
+     * @throws InvalidArgumentException For a reserved tool name or separate output format.
+     * @example $result = $ai->with(new TextPrompt('Update the site.', allowInstructions: true))->runTask();
+     * @see AiContext::task()
      */
-    public function do(bool|string $throw = false): bool
+    public function runTask(?callable $beforeRequest = null): TaskResultType
     {
-        $this->lastResponseId = null;
-        $exceptionClass = $this->resolveDoExceptionClass($throw);
-        $instance = clone($this, [
-            'prompts' => [
-                ...$this->prompts,
-                new AiInstruction(
-                    'Execute the requested task completely. The final structured result reports whether the task itself succeeded. '
-                    . 'Set success=true only when the requested work was completed. Set success=false for an ordinary fachlicher '
-                    . 'Misserfolg after a valid attempt. Put a concise summary in message, substantial diagnostics or relevant text '
-                    . 'excerpts in details, and optional short machine-readable diagnostic strings in data. Technical failures and '
-                    . 'invalid or incomplete task contracts must still use the existing error mechanisms instead of being hidden as false.'
-                ),
-            ],
-        ]);
+        return $this->executeRun(function (?RunContext $context) use ($beforeRequest): TaskResultType {
+            if ($this->outputFormat !== null) {
+                throw new InvalidArgumentException('runTask() returns a TaskResultType and cannot use a separate output format.');
+            }
+            if (isset($this->callbackToolsByName()[TaskCompletion::TOOL_NAME])) {
+                throw new InvalidArgumentException('Reserved task callback tool name: ' . TaskCompletion::TOOL_NAME);
+            }
+            $completion = new TaskCompletion($beforeRequest);
+            $this->runInternal($context, $completion);
 
-        try {
-            /** @var DoResultType $result */
-            $result = $instance->runCasted(DoResultType::class);
-        } finally {
-            // Preserve completed provider state even when local decoding fails.
-            $this->lastResponseId = $instance->lastResponseId;
-        }
-
-        if ($result->success) {
-            return true;
-        }
-        if ($exceptionClass === null) {
-            return false;
-        }
-
-        throw new $exceptionClass(
-            $result->message,
-            $result->details === '' ? null : $result->details,
-            $result->data,
-        );
+            return $completion->result ?? throw new TaskCompletionException('Task ended without finish_task.');
+        });
     }
 
-    private function runInternal(?RunContext $context = null): string
+    private function runInternal(?RunContext $context = null, ?TaskCompletion $completion = null): string
     {
         $request = (new OpenAiPromptTypeConverter())->toAiRequest(
             $this->model,
@@ -360,13 +326,19 @@ final class PhoreAi
         if ($this->previousResponseId !== null) {
             $request = $request->withFollowUp($request->input, $this->previousResponseId);
         }
-        if ($this->tools !== []) {
-            $request = $request->withTools(...$this->tools);
+        $tools = $completion === null ? $this->tools : [...$this->tools, $completion->tool];
+        if ($tools !== []) {
+            $request = $request->withTools(...$tools);
+        }
+        if ($completion !== null) {
+            $request = $request
+                ->withInstructions(Toolkit::appendInstructions($request->instructions, TaskCompletion::INSTRUCTIONS))
+                ->withExtraBody(['parallel_tool_calls' => false]);
         }
         $request = $this->applyOutputFormat($request, $this->outputFormat);
 
-        $response = $this->sendRequest($request, $context);
-        $response = $this->resolveCallbackToolCalls($request, $response, $context);
+        $response = $this->sendRequest($request, $context, completion: $completion);
+        $response = $this->resolveCallbackToolCalls($request, $response, $context, $completion);
         $this->lastResponseId = $response->getId();
 
         return $response->getOutputText();
@@ -518,26 +490,48 @@ final class PhoreAi
         return $result;
     }
 
-    private function resolveCallbackToolCalls(AiRequest $request, AiResponse $response, ?RunContext $context = null): AiResponse
-    {
+    private function resolveCallbackToolCalls(
+        AiRequest $request,
+        AiResponse $response,
+        ?RunContext $context = null,
+        ?TaskCompletion $completion = null,
+    ): AiResponse {
         $callbackTools = $this->callbackToolsByName();
+        if ($completion !== null) {
+            $callbackTools[TaskCompletion::TOOL_NAME] = $completion->tool;
+        }
 
-        // Standardmäßig unbegrenzt; ein konfiguriertes Limit gilt auch für Korrekturen.
-        for ($iteration = 0; ; $iteration++) {
+        // Nur Callback-Runden zählen gegen das bestehende Callback-Limit.
+        for ($iteration = 0; ;) {
+            $completion?->checkActive();
+            $completion?->logResponse($response, $context);
             if (!$this->hasCallbackCalls($response)) {
-                return $response;
+                if ($completion === null) {
+                    return $response;
+                }
+                $responseId = $response->getId();
+                if ($responseId === null || $responseId === '') {
+                    throw new TaskCompletionException('Cannot continue unfinished task without a response ID.');
+                }
+                $nextRequest = $request->withFollowUp(
+                    $completion->continuationInput($responseId, $context), $responseId,
+                );
+                $response = $this->sendRequest($nextRequest, $context, completion: $completion);
+                continue;
             }
+
             if ($this->maxCallbackRounds !== null && $iteration >= $this->maxCallbackRounds) {
                 $error = new CallbackRoundLimitException('Callback round limit (' . $this->maxCallbackRounds . ') reached with unresolved tool calls.');
                 $context?->error($error, ['limit' => $this->maxCallbackRounds], 'Callback round limit reached; unresolved tool calls remain.');
                 throw $error;
             }
+            $iteration++;
             $responseId = $response->getId();
-            if ($responseId === null) {
+            if ($responseId === null || $responseId === '') {
                 // Ohne Response-ID duerfen keine nicht fortsetzbaren Seiteneffekte starten.
                 throw new \RuntimeException('Callback response is missing its response ID.');
             }
-            $outputs = $this->callbackToolCallOutputs($response, $callbackTools, $context);
+            $outputs = $this->callbackToolCallOutputs($response, $callbackTools, $context, $completion);
             if ($outputs === []) {
                 throw new \RuntimeException('Callback response contains malformed tool calls.');
             }
@@ -548,7 +542,25 @@ final class PhoreAi
                 $context->retries++;
                 $context->retryPending = false;
             }
-            $response = $this->sendRequest($nextRequest, $context);
+            if ($completion !== null && $completion->result !== null) {
+                // Tool-Output bestätigen, damit previous_response_id keine offenen Calls enthält.
+                // Nach dem akzeptierten Abschluss keine weiteren Seiteneffekte zulassen.
+                $ack = $nextRequest->withExtraBody(['tool_choice' => 'none'])->withInstructions(
+                    Toolkit::appendInstructions($request->instructions,
+                        'finish_task has been accepted for this run. Return a short final answer; no further tools.'),
+                );
+                $response = $this->sendRequest($ack, $context, completion: $completion);
+                if ($this->hasCallbackCalls($response) || $response->getId() === null || $response->getId() === '') {
+                    throw new TaskCompletionException('Invalid acknowledgement of finish_task at ' . $responseId . '.');
+                }
+                $context?->emit('task_finish', [
+                    'status' => $completion->result->status,
+                    'blockers' => $completion->result->blockers,
+                    'response_id' => $response->getId(),
+                ], $completion->result->summary, 'info');
+                return $response;
+            }
+            $response = $this->sendRequest($nextRequest, $context, completion: $completion);
         }
     }
 
@@ -582,8 +594,12 @@ final class PhoreAi
      * @return list<array{type: string, call_id: string, output: string|list<array<string, mixed>>}>
      * @throws JsonException
      */
-    private function callbackToolCallOutputs(AiResponse $response, array $callbackTools, ?RunContext $context = null): array
-    {
+    private function callbackToolCallOutputs(
+        AiResponse $response,
+        array $callbackTools,
+        ?RunContext $context = null,
+        ?TaskCompletion $completion = null,
+    ): array {
         $output = $response->body['output'] ?? null;
         if (!is_array($output)) {
             return [];
@@ -623,12 +639,22 @@ final class PhoreAi
         // Jeder validierte Aufruf erhaelt genau ein Ergebnis mit seiner eigenen call_id.
         $toolOutputs = [];
         foreach ($calls as $item) {
+            $completion?->checkActive();
+            if ($completion !== null && $item['name'] === TaskCompletion::TOOL_NAME && count($calls) !== 1) {
+                // Andere Calls dieses Batches ausführen, aber den verfrühten Abschluss ablehnen.
+                $error = $completion->rejectFinish('Call finish_task alone after all other tools have completed.');
+                $context?->error($error, ['tool' => $item['name'], 'call_id' => $item['call_id']], 'Premature finish_task in a mixed callback batch.');
+                $output = $this->recoverableToolOutput($error);
+            } else {
+                $output = $context === null
+                    ? $this->invokeCallbackTool($callbackTools[$item['name']], $item['arguments'])
+                    : $this->invokeLoggedCallback($callbackTools[$item['name']], $item['arguments'], $item['call_id'], $context);
+            }
+            $completion?->observeTool($item['name'], $item['arguments'], $output);
             $toolOutputs[] = [
                 'type' => 'function_call_output',
                 'call_id' => $item['call_id'],
-                'output' => $context === null
-                    ? $this->invokeCallbackTool($callbackTools[$item['name']], $item['arguments'])
-                    : $this->invokeLoggedCallback($callbackTools[$item['name']], $item['arguments'], $item['call_id'], $context),
+                'output' => $output,
             ];
         }
 
@@ -652,7 +678,8 @@ final class PhoreAi
                 }
             }
             $result = $run($context);
-            $status = 'ok';
+            $status = $result instanceof TaskResultType && $result->status !== 'completed'
+                ? $result->status : 'ok';
             return $result;
         } catch (\Throwable $error) {
             $context?->error($error);
@@ -662,8 +689,13 @@ final class PhoreAi
         }
     }
 
-    private function sendRequest(AiRequest $request, ?RunContext $context, bool $stream = true): AiResponse
-    {
+    private function sendRequest(
+        AiRequest $request,
+        ?RunContext $context,
+        bool $stream = true,
+        ?TaskCompletion $completion = null,
+    ): AiResponse {
+        $completion?->checkActive();
         if ($this->reasoning !== null) {
             $request = $request->withExtraBody(['reasoning' => $this->reasoning]);
         }
@@ -691,8 +723,10 @@ final class PhoreAi
         $started = hrtime(true);
         try {
             $response = $stream
-                ? $this->openAiClient->streamResponse($request, static function (array $event) use ($context): void {
-                    if (($event['type'] ?? null) === 'response.output_text.delta' && is_string($event['delta'] ?? null)) {
+                ? $this->openAiClient->streamResponse($request, static function (array $event) use ($context, $completion): void {
+                    // Task-Modus meldet vollständige Zwischenantworten phasenbezogen, nicht doppelt als Delta.
+                    if ($completion === null && ($event['type'] ?? null) === 'response.output_text.delta'
+                        && is_string($event['delta'] ?? null)) {
                         $context->text($event['delta']);
                     }
                     $type = $event['type'] ?? null;
@@ -855,25 +889,6 @@ final class PhoreAi
         }
 
         return is_string($result) ? $result : Toolkit::jsonEncode($result);
-    }
-
-    /**
-     * @param bool|class-string<DoException> $throw
-     * @return class-string<DoException>|null
-     */
-    private function resolveDoExceptionClass(bool|string $throw): ?string
-    {
-        if ($throw === false) {
-            return null;
-        }
-        if ($throw === true) {
-            return DoException::class;
-        }
-        if (!is_a($throw, DoException::class, true)) {
-            throw new InvalidArgumentException('Custom do exception must extend ' . DoException::class . '.');
-        }
-
-        return $throw;
     }
 
     private function recoverableToolOutput(RecoverableToolException $exception): string
