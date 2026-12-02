@@ -139,10 +139,12 @@ final class GlobalUsage
             $stats['missingUsageRequests']++;
         }
         $usage = UsageInfoType::fromResponseBody($body ?? []);
-        foreach (['inputTokens', 'outputTokens', 'totalTokens', 'reasoningOutputTokens'] as $key) {
+        foreach ([
+            'inputTokens', 'outputTokens', 'totalTokens', 'reasoningOutputTokens',
+            'cachedInputTokens', 'uncachedInputTokens', 'cacheWriteTokens', 'cacheWrite30mTokens', 'cacheWrite12hTokens',
+        ] as $key) {
             $stats[$key] += max(0, $usage->$key);
         }
-        $stats['cachedInputTokens'] += max(0, min($usage->cachedInputTokens, $usage->inputTokens));
     }
 
     /**
@@ -150,6 +152,8 @@ final class GlobalUsage
      * null if any request is pending, lacks usage, or has no known model price.
      * model/reasoningEffort describe the latest request update, not aggregates.
      * Provider response metadata takes precedence over sent request metadata.
+     * inputTokens includes all input categories; cacheHitRate is the weighted
+     * cachedInputTokens / inputTokens ratio (null without input).
      */
     public function getStats(?CostEstimator $estimator = null): array
     {
@@ -161,9 +165,16 @@ final class GlobalUsage
         $models = [];
         foreach ($this->models as $model => $counters) {
             [, , $cost] = $estimator->estimate(
-                (string) $model, $counters['inputTokens'], $counters['cachedInputTokens'], $counters['outputTokens'],
+                (string) $model,
+                $counters['inputTokens'],
+                $counters['cachedInputTokens'],
+                $counters['outputTokens'],
+                $counters['cacheWriteTokens'],
+                $counters['cacheWrite12hTokens'],
             );
             $row = $counters;
+            $row['cacheHitRate'] = $row['inputTokens'] > 0
+                ? (float) ($row['cachedInputTokens'] / $row['inputTokens']) : null;
             $priceInfo = $estimator->getPriceInfo((string) $model);
             $row['pricingSource'] = $priceInfo['source'];
             $row['pricesPerMillionTokensUsd'] = $priceInfo['prices'];
@@ -180,6 +191,8 @@ final class GlobalUsage
         }
         $total['totalCostUsd'] = $total['missingUsageRequests'] + $total['pendingRequests'] + $total['unpricedRequests'] === 0
             ? $total['knownCostUsd'] : null;
+        $total['cacheHitRate'] = $total['inputTokens'] > 0
+            ? (float) ($total['cachedInputTokens'] / $total['inputTokens']) : null;
         return [...$total, 'currency' => 'USD', 'estimated' => true, 'models' => $models,
             'model' => $this->model, 'reasoningEffort' => $this->reasoningEffort];
     }
@@ -190,6 +203,8 @@ final class GlobalUsage
             'requests' => 0, 'errors' => 0, 'pendingRequests' => 0,
             'missingUsageRequests' => 0, 'inputTokens' => 0, 'outputTokens' => 0,
             'totalTokens' => 0, 'cachedInputTokens' => 0, 'reasoningOutputTokens' => 0,
+            'uncachedInputTokens' => 0, 'cacheWriteTokens' => 0,
+            'cacheWrite30mTokens' => 0, 'cacheWrite12hTokens' => 0,
         ];
     }
 }

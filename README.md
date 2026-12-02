@@ -414,9 +414,13 @@ Choose the prompt type by how long the instruction should apply:
 | `AiInstruction` | Top-level `instructions` | Current operation, including every tool round. Prepared instances apply to every operation. |
 | `SystemPrompt` / `DefaultSystemPrompt` | Top-level `instructions` | Deprecated legacy behavior; still operation-scoped. |
 
-Keep durable application rules short. Put the current task and project data
-in user/source prompts, load skill bodies on demand, and use `AiInstruction`
-for temporary workflow or output requirements:
+Put durable rules and field definitions in a cacheable `DeveloperPrompt`.
+Use `AiInstruction` only when needed for compact, trusted dynamic values
+(mode, policy, output parameters), ideally at most 200–300 characters in total
+per request. Every tool round resends them. Above 300 characters, alert the
+developer/user to potential latency and cost and ask whether they deliberately
+want this or prefer `DeveloperPrompt`. This is guidance, not a runtime limit.
+Put tasks and project data in user/source prompts; load skills on demand:
 
 ```php
 use Phore\AiHarness\AiContext;
@@ -674,9 +678,10 @@ configured limit is reached. Logs redact tool arguments and
 known credentials; results are represented by byte counts.
 
 The final `RunStatistics` event contains status, request/tool/error/retry counts,
-`tokens_in`, `tokens_out`, `tokens_total`, `tokens_cached` and monotonic
-total/API/tool durations. Cached tokens are part of input tokens and are not
-counted twice.
+`tokens_in`, `tokens_out`, `tokens_total`, `tokens_cached` (reads),
+`tokens_uncached`, `tokens_cache_write`, `tokens_cache_write_30m`,
+`tokens_cache_write_12h` and monotonic total/API/tool durations. Read and write
+tokens are part of input and are not counted twice.
 ## Global usage and estimated cost
 
 All `OpenAiClient` instances automatically accumulate process-local usage,
@@ -705,8 +710,14 @@ response statuses and stream callback aborts, once per request. Errors in local
 tools, hydration or spooler result callbacks after a successful API response
 are not API errors. `pendingRequests` reports attempts still in progress.
 
-Tokens are summed only from reported usage. Cached input and reasoning output
-are subsets, not added again to totals. The response model takes precedence;
+Tokens are summed from provider usage, preserving `inputTokens` as total input.
+`uncachedInputTokens`, `cachedInputTokens` (billed reads) and `cacheWriteTokens`
+are disjoint input categories whose sum equals `inputTokens`.
+`cacheWrite30mTokens` and `cacheWrite12hTokens` are reported write subsets;
+`cacheHitRate` is cached reads / total input (0–1, null without input), weighted
+by token count rather than averaged over requests. The same breakdown is
+available per response through `AiResponse::getUsage()`. Reasoning output
+remains a subset of output. The response model takes precedence;
 the requested model is the fallback. Missing usage increments
 `missingUsageRequests`; only absent/blank model names remain `unpricedRequests`.
 Unknown named models receive a conservative fallback. `fallbackRequests` counts
@@ -714,10 +725,11 @@ these requests; each model row includes `pricingSource` and
 `pricesPerMillionTokensUsd`. `knownCostUsd` includes fallback estimates.
 `knownCostUsd` always contains the priced subtotal. `totalCostUsd` is null
 when pending requests, missing usage or unknown prices prevent a complete estimate.
-The estimator does not yet price the lifetime-dependent cache-write charges
-reported by newer models. A non-null estimate is therefore not an invoice or
-proof of cache savings; use the provider's raw usage and billing for that
-comparison. See [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching).
+Cache writes replace the ordinary input rate: 30m writes cost 1.25× input,
+12h writes 2.5× input. If no lifetime breakdown is reported, remaining writes
+use the default 30m rate. Missing write counts are zero for older models.
+A non-null estimate is not an invoice; use provider billing for reconciliation.
+See [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching).
 Reading stats returns a detached snapshot and never clears the counters.
 State lasts for the PHP runtime (one request in typical PHP-FPM, whole execution
 in CLI/long-lived workers); separate processes are not combined.

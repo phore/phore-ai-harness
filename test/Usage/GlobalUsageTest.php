@@ -114,12 +114,62 @@ final class GlobalUsageTest extends TestCase
         self::assertSame(200, $stats['outputTokens']);
         self::assertSame(2200, $stats['totalTokens']);
         self::assertSame(400, $stats['cachedInputTokens']);
+        self::assertSame(1600, $stats['uncachedInputTokens']);
+        self::assertSame(0, $stats['cacheWriteTokens']);
+        self::assertSame(0.2, $stats['cacheHitRate']);
         self::assertSame(50, $stats['reasoningOutputTokens']);
         self::assertEqualsWithDelta(0.00045, $stats['totalCostUsd'], 1e-12);
         self::assertArrayNotHasKey('gpt-5-mini', $stats['models']);
         self::assertSame(1, $snapshot['pendingRequests']);
         self::assertNull($snapshot['totalCostUsd']);
         self::assertSame($stats, $usage->getStats());
+    }
+
+    public function testCacheWritesAreCountedOnceAndPricedByLifetime(): void
+    {
+        $model = 'gpt-6.2-sol';
+        $body = ['model' => $model, 'usage' => [
+            'input_tokens' => 12000, 'output_tokens' => 500,
+            'input_tokens_details' => [
+                'cached_tokens' => 4000, 'cache_write_tokens' => 7000,
+                'cache_write_tokens_details' => ['ttl_30m_tokens' => 3000, 'ttl_12h_tokens' => 4000],
+            ],
+        ]];
+        $response = UsageInfoType::fromResponseBody($body);
+        self::assertSame(12000, $response->inputTokens);
+        self::assertSame(12500, $response->totalTokens);
+        self::assertSame(1000, $response->uncachedInputTokens);
+        self::assertSame(4000, $response->cachedInputTokens);
+        self::assertSame(7000, $response->cacheWriteTokens);
+        self::assertSame(3000, $response->cacheWrite30mTokens);
+        self::assertSame(4000, $response->cacheWrite12hTokens);
+        self::assertEqualsWithDelta(1 / 3, $response->cacheHitRate, 1e-12);
+        self::assertEqualsWithDelta(0.0598, $response->inputCostUsd, 1e-12);
+        self::assertEqualsWithDelta(0.0673, $response->totalCostUsd, 1e-12);
+        self::assertSame(7000, $response->toArray()['cacheWriteTokens']);
+
+        $usage = new GlobalUsage();
+        $usage->finish($usage->begin($model), $body);
+        // Missing TTL details use the default write rate, without inventing reported TTL counts.
+        $usage->finish($usage->begin($model), ['usage' => [
+            'input_tokens' => 8000, 'output_tokens' => 200,
+            'input_tokens_details' => ['cached_tokens' => 6000, 'cache_write_tokens' => 1000],
+        ]]);
+        $stats = $usage->getStats();
+        self::assertSame(20000, $stats['inputTokens']);
+        self::assertSame(20700, $stats['totalTokens']);
+        self::assertSame(2000, $stats['uncachedInputTokens']);
+        self::assertSame(10000, $stats['cachedInputTokens']);
+        self::assertSame(8000, $stats['cacheWriteTokens']);
+        self::assertSame(3000, $stats['cacheWrite30mTokens']);
+        self::assertSame(4000, $stats['cacheWrite12hTokens']);
+        self::assertSame(0.5, $stats['cacheHitRate']);
+        self::assertSame(0.5, $stats['models'][$model]['cacheHitRate']);
+        self::assertEqualsWithDelta(0.0805, $stats['totalCostUsd'], 1e-12);
+        self::assertEqualsWithDelta(0.0805, $stats['models'][$model]['totalCostUsd'], 1e-12);
+
+        $estimator = new CostEstimator([$model => ['input' => 2.0, 'cachedInput' => 0.1, 'output' => 10.0]]);
+        self::assertEqualsWithDelta(0.042, $usage->getStats($estimator)['totalCostUsd'], 1e-12);
     }
 
     public function testUnknownPricesAndMissingUsageAreExplicitAndCanBeRepriced(): void

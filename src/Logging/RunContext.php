@@ -17,7 +17,11 @@ final class RunContext
     public float $durationTools = 0;
     public bool $retryPending = false;
     private ?int $latestInputTokens = null;
-    private array $tokens = ['input_tokens' => null, 'output_tokens' => null, 'total_tokens' => null, 'cached_tokens' => null];
+    private array $tokens = [
+        'input_tokens' => null, 'output_tokens' => null, 'total_tokens' => null, 'cached_tokens' => null,
+        'uncached_input_tokens' => null, 'cache_write_tokens' => null,
+        'cache_write_30m_tokens' => null, 'cache_write_12h_tokens' => null,
+    ];
     private readonly int $started;
     private readonly string $id;
     private bool $finished = false;
@@ -73,19 +77,28 @@ final class RunContext
     public function addResponse(AiResponse $response): void
     {
         $input = $response->body['usage']['input_tokens'] ?? null;
+        $values = [
+            'input_tokens' => $input,
+            'output_tokens' => $response->body['usage']['output_tokens'] ?? null,
+            'total_tokens' => $response->body['usage']['total_tokens'] ?? null,
+            'cached_tokens' => $response->body['usage']['input_tokens_details']['cached_tokens'] ?? null,
+        ];
         if (is_int($input) && $input >= 0) {
             $this->latestInputTokens = $input;
+            $usage = $response->getUsage();
+            $values += [
+                'uncached_input_tokens' => $usage->uncachedInputTokens,
+                'cache_write_tokens' => $usage->cacheWriteTokens,
+                'cache_write_30m_tokens' => $usage->cacheWrite30mTokens,
+                'cache_write_12h_tokens' => $usage->cacheWrite12hTokens,
+            ];
         }
-        foreach ($this->tokens as $key => $total) {
-            $value = $key === 'cached_tokens'
-                ? ($response->body['usage']['input_tokens_details']['cached_tokens'] ?? null)
-                : ($response->body['usage'][$key] ?? null);
+        foreach ($values as $key => $value) {
             if (is_int($value)) {
                 if ($key === 'cached_tokens') {
-                    $input = $response->body['usage']['input_tokens'] ?? null;
                     $value = max(0, is_int($input) ? min($value, $input) : $value);
                 }
-                $this->tokens[$key] = ($total ?? 0) + $value;
+                $this->tokens[$key] = ($this->tokens[$key] ?? 0) + $value;
             }
         }
     }
@@ -116,6 +129,10 @@ final class RunContext
             $this->tokens['input_tokens'], $this->tokens['output_tokens'], $this->tokens['total_tokens'],
             (hrtime(true) - $this->started) / 1e9, $this->durationApi, $this->durationTools,
             $this->tokens['cached_tokens'],
+            $this->tokens['uncached_input_tokens'],
+            $this->tokens['cache_write_tokens'],
+            $this->tokens['cache_write_30m_tokens'],
+            $this->tokens['cache_write_12h_tokens'],
         ));
     }
 }

@@ -163,6 +163,11 @@ final class AiResponseTest extends TestCase
         self::assertSame(500, $usage->outputTokens);
         self::assertSame(1500, $usage->totalTokens);
         self::assertSame(200, $usage->cachedInputTokens);
+        self::assertSame(800, $usage->uncachedInputTokens);
+        self::assertSame(0, $usage->cacheWriteTokens);
+        self::assertSame(0, $usage->cacheWrite30mTokens);
+        self::assertSame(0, $usage->cacheWrite12hTokens);
+        self::assertSame(0.2, $usage->cacheHitRate);
         self::assertSame(50, $usage->reasoningOutputTokens);
         self::assertSame('gpt-5-mini', $usage->model);
         self::assertEqualsWithDelta(0.000205, $usage->inputCostUsd, 0.000000001);
