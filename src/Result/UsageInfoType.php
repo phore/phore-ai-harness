@@ -8,8 +8,19 @@ use Phore\AiHarness\Usage\CostEstimator;
 
 final readonly class UsageInfoType
 {
+    /** Input excluding cache reads/writes. */
+    public int $uncachedInputTokens;
+
+    /** Cache reads / total input; null without input. */
+    public ?float $cacheHitRate;
+
     /**
-     * @param array<string, mixed> $rawUsage
+     * @param int $inputTokens Provider total input incl. cache reads/writes.
+     * @param int $cachedInputTokens Billed cache reads only.
+     * @param array<string, mixed> $rawUsage Original provider usage.
+     * @param int $cacheWriteTokens Total billed writes.
+     * @param int $cacheWrite30mTokens Reported 30m writes.
+     * @param int $cacheWrite12hTokens Reported 12h writes.
      */
     public function __construct(
         public int $inputTokens = 0,
@@ -22,7 +33,13 @@ final readonly class UsageInfoType
         public ?float $outputCostUsd = null,
         public ?float $totalCostUsd = null,
         public array $rawUsage = [],
+        public int $cacheWriteTokens = 0,
+        public int $cacheWrite30mTokens = 0,
+        public int $cacheWrite12hTokens = 0,
     ) {
+        $this->uncachedInputTokens = max(0, $inputTokens - $cachedInputTokens - $cacheWriteTokens);
+        $this->cacheHitRate = $inputTokens > 0
+            ? max(0, min($cachedInputTokens, $inputTokens)) / $inputTokens : null;
     }
 
     /**
@@ -48,7 +65,18 @@ final readonly class UsageInfoType
             ? $usage['output_tokens_details']
             : [];
 
-        $cachedInputTokens = self::readInt($inputDetails, 'cached_tokens');
+        // Disjoint input subsets; cap reads/writes at total input.
+        $cachedInputTokens = max(0, min(self::readInt($inputDetails, 'cached_tokens'), $inputTokens));
+        $writeDetails = is_array($inputDetails['cache_write_tokens_details'] ?? null)
+            ? $inputDetails['cache_write_tokens_details'] : [];
+        $cacheWrite30mTokens = max(0, self::readInt($writeDetails, 'ttl_30m_tokens'));
+        $cacheWrite12hTokens = max(0, self::readInt($writeDetails, 'ttl_12h_tokens'));
+        $cacheWriteTokens = isset($inputDetails['cache_write_tokens'])
+            ? self::readInt($inputDetails, 'cache_write_tokens')
+            : $cacheWrite30mTokens + $cacheWrite12hTokens;
+        $cacheWriteTokens = max(0, min($cacheWriteTokens, $inputTokens - $cachedInputTokens));
+        $cacheWrite12hTokens = min($cacheWrite12hTokens, $cacheWriteTokens);
+        $cacheWrite30mTokens = min($cacheWrite30mTokens, $cacheWriteTokens - $cacheWrite12hTokens);
         $reasoningOutputTokens = self::readInt($outputDetails, 'reasoning_tokens');
 
         [$inputCostUsd, $outputCostUsd, $totalCostUsd] = (new CostEstimator())->estimate(
@@ -56,6 +84,8 @@ final readonly class UsageInfoType
             $inputTokens,
             $cachedInputTokens,
             $outputTokens,
+            $cacheWriteTokens,
+            $cacheWrite12hTokens,
         );
 
         return new self(
@@ -69,6 +99,9 @@ final readonly class UsageInfoType
             outputCostUsd: $outputCostUsd,
             totalCostUsd: $totalCostUsd,
             rawUsage: $usage,
+            cacheWriteTokens: $cacheWriteTokens,
+            cacheWrite30mTokens: $cacheWrite30mTokens,
+            cacheWrite12hTokens: $cacheWrite12hTokens,
         );
     }
 
@@ -82,6 +115,11 @@ final readonly class UsageInfoType
             'outputTokens' => $this->outputTokens,
             'totalTokens' => $this->totalTokens,
             'cachedInputTokens' => $this->cachedInputTokens,
+            'uncachedInputTokens' => $this->uncachedInputTokens,
+            'cacheWriteTokens' => $this->cacheWriteTokens,
+            'cacheWrite30mTokens' => $this->cacheWrite30mTokens,
+            'cacheWrite12hTokens' => $this->cacheWrite12hTokens,
+            'cacheHitRate' => $this->cacheHitRate,
             'reasoningOutputTokens' => $this->reasoningOutputTokens,
             'model' => $this->model,
             'inputCostUsd' => $this->inputCostUsd,

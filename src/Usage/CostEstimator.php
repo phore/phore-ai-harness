@@ -13,6 +13,8 @@ use InvalidArgumentException;
  * GPT-6.2 Astra/Sol, GPT-6.1 Terra and GPT-6 Luna long-context rates apply
  * above 272,000 input tokens; this estimator uses them for all requests.
  * Other exact entries use published standard rates. See README for the policy.
+ * Cache-write rates: 1.25x input (30m), 2.5x (12h).
+ * https://developers.openai.com/api/docs/guides/prompt-caching
  * Excludes tool fees, image/audio generation, taxes and service-tier adjustments.
  */
 final class CostEstimator
@@ -83,10 +85,24 @@ final class CostEstimator
     }
 
     /**
+     * Estimate [input, output, total] USD; null values without a price.
+     *
+     * @param int $inputTokens Total input incl. reads/writes.
+     * @param int $cachedInputTokens Billed reads.
+     * @param int $cacheWriteTokens Total billed writes incl. 12h.
+     * @param int $cacheWrite12hTokens 12h subset; other writes use 30m rate.
      * @return array{0: ?float, 1: ?float, 2: ?float}
+     * @example $estimator->estimate('gpt-6.2-sol', 12000, 4000, 500, 7000, 4000);
+     * @see \Phore\AiHarness\Result\UsageInfoType::fromResponseBody()
      */
-    public function estimate(?string $model, int $inputTokens, int $cachedInputTokens, int $outputTokens): array
-    {
+    public function estimate(
+        ?string $model,
+        int $inputTokens,
+        int $cachedInputTokens,
+        int $outputTokens,
+        int $cacheWriteTokens = 0,
+        int $cacheWrite12hTokens = 0,
+    ): array {
         $prices = $this->getPriceInfo($model)['prices'];
         if ($prices === null) {
             return [null, null, null];
@@ -95,10 +111,17 @@ final class CostEstimator
         $inputTokens = max(0, $inputTokens);
         $outputTokens = max(0, $outputTokens);
         $cachedInputTokens = max(0, min($cachedInputTokens, $inputTokens));
-        $regularInputTokens = $inputTokens - $cachedInputTokens;
+        $cacheWriteTokens = max(0, min($cacheWriteTokens, $inputTokens - $cachedInputTokens));
+        $cacheWrite12hTokens = max(0, min($cacheWrite12hTokens, $cacheWriteTokens));
+        $cacheWrite30mTokens = $cacheWriteTokens - $cacheWrite12hTokens;
+        $regularInputTokens = $inputTokens - $cachedInputTokens - $cacheWriteTokens;
         $cachedInputPrice = $prices['cachedInput'] ?? $prices['input'];
 
-        $inputCostUsd = (($regularInputTokens * $prices['input']) + ($cachedInputTokens * $cachedInputPrice)) / 1_000_000;
+        // Price writes instead of regular input; no double billing.
+        $inputCostUsd = (
+            ($regularInputTokens + 1.25 * $cacheWrite30mTokens + 2.5 * $cacheWrite12hTokens) * $prices['input']
+            + $cachedInputTokens * $cachedInputPrice
+        ) / 1_000_000;
         $outputCostUsd = ($outputTokens * $prices['output']) / 1_000_000;
 
         return [$inputCostUsd, $outputCostUsd, $inputCostUsd + $outputCostUsd];
