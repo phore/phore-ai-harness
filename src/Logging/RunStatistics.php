@@ -7,11 +7,10 @@ namespace Phore\AiHarness\Logging;
 final readonly class RunStatistics
 {
     /**
-     * Immutable invocation statistics. Input includes ordinary input, cache reads
-     * and cache writes; never add them again to tokens_in or tokens_total.
-     * Null means the corresponding usage was unavailable. Missing cache-write
-     * fields count as zero when input usage is available.
-     * Optional trailing parameters preserve existing constructor calls.
+     * Immutable run totals. tokens_in includes regular input, reads and writes;
+     * never add them again to tokens_in/tokens_total. null: missing usage.
+     * Missing writes: 0 if input is reported. Optional trailing parameters preserve
+     * constructor compatibility.
      *
      * @example $cached = $event->statistics?->tokens_cached;
      * @see ConsoleLogger

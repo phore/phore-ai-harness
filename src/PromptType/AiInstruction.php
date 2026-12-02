@@ -8,17 +8,14 @@ use InvalidArgumentException;
 use RuntimeException;
 
 /**
- * Optional, trusted operation-local guidance: compact dynamic application data only.
+ * Optional: compact, trusted dynamic application values only.
+ * Top-level instructions recur in every model request/tool round; prepared instances in every operation.
+ * GPT-6.2+: uncached input. Target max. 200-300 characters total/request.
+ * Above 300: warn developer/user of latency and cost risks; ask whether intentional or
+ * prefer a cacheable DeveloperPrompt.
+ * DeveloperPrompt: persistent rules/field definitions. AiContent: external/user-controlled data.
+ * No enforced length limit or automatic conversion.
  *
- * Sent in top-level instructions on every model request, including every tool
- * round; prepared instances apply to every operation. GPT-6.2+ bills these tokens
- * as uncached input. Target at most 200-300 characters in total per request.
- * Longer instructions can increase latency and cost. Above 300 characters,
- * warn the developer/user and confirm deliberate use rather than a cacheable
- * DeveloperPrompt. Put durable rules and field definitions in DeveloperPrompt.
- * No runtime length limit or automatic conversion.
- *
- * External or user-controlled data belongs in AiContent, never here.
  * @see https://developers.openai.com/api/docs/guides/prompt-caching
  */
 final readonly class AiInstruction implements PromptType

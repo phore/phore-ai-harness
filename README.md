@@ -414,13 +414,12 @@ Choose the prompt type by how long the instruction should apply:
 | `AiInstruction` | Top-level `instructions` | Current operation, including every tool round. Prepared instances apply to every operation. |
 | `SystemPrompt` / `DefaultSystemPrompt` | Top-level `instructions` | Deprecated legacy behavior; still operation-scoped. |
 
-Put durable rules and field definitions in a cacheable `DeveloperPrompt`.
-Use `AiInstruction` only when needed for compact, trusted dynamic values
-(mode, policy, output parameters), ideally at most 200–300 characters in total
-per request. Every tool round resends them. Above 300 characters, alert the
-developer/user to potential latency and cost and ask whether they deliberately
-want this or prefer `DeveloperPrompt`. This is guidance, not a runtime limit.
-Put tasks and project data in user/source prompts; load skills on demand:
+`DeveloperPrompt`: cacheable persistent rules/field definitions.
+`AiInstruction`: optional, compact trusted dynamic values (mode, policy,
+output parameters), max. 200–300 characters total/request recommended.
+Resent each tool round. Above 300: warn developer/user of latency and cost
+risks; ask whether intentional or prefer `DeveloperPrompt`. No enforced length limit.
+Tasks/project data: user/source prompts. Skills: load on demand:
 
 ```php
 use Phore\AiHarness\AiContext;
@@ -677,11 +676,11 @@ are unlimited. Remaining calls raise `CallbackRoundLimitException` when the
 configured limit is reached. Logs redact tool arguments and
 known credentials; results are represented by byte counts.
 
-The final `RunStatistics` event contains status, request/tool/error/retry counts,
+Final `RunStatistics`: status, request/tool/error/retry counts,
 `tokens_in`, `tokens_out`, `tokens_total`, `tokens_cached` (reads),
 `tokens_uncached`, `tokens_cache_write`, `tokens_cache_write_30m`,
-`tokens_cache_write_12h` and monotonic total/API/tool durations. Read and write
-tokens are part of input and are not counted twice.
+`tokens_cache_write_12h`, monotonic total/API/tool durations. Input includes
+reads/writes; no double counting.
 ## Global usage and estimated cost
 
 All `OpenAiClient` instances automatically accumulate process-local usage,
@@ -710,14 +709,11 @@ response statuses and stream callback aborts, once per request. Errors in local
 tools, hydration or spooler result callbacks after a successful API response
 are not API errors. `pendingRequests` reports attempts still in progress.
 
-Tokens are summed from provider usage, preserving `inputTokens` as total input.
-`uncachedInputTokens`, `cachedInputTokens` (billed reads) and `cacheWriteTokens`
-are disjoint input categories whose sum equals `inputTokens`.
-`cacheWrite30mTokens` and `cacheWrite12hTokens` are reported write subsets;
-`cacheHitRate` is cached reads / total input (0–1, null without input), weighted
-by token count rather than averaged over requests. The same breakdown is
-available per response through `AiResponse::getUsage()`. Reasoning output
-remains a subset of output. The response model takes precedence;
+Provider totals: `inputTokens = uncachedInputTokens + cachedInputTokens + cacheWriteTokens`.
+`cachedInputTokens`: billed reads. `cacheWrite30mTokens`/`cacheWrite12hTokens`:
+reported TTL subsets. `cacheHitRate` = summed reads / summed input (0–1,
+null without input), not the mean of request rates. `AiResponse::getUsage()`:
+same breakdown per response. Output includes reasoning. The response model takes precedence;
 the requested model is the fallback. Missing usage increments
 `missingUsageRequests`; only absent/blank model names remain `unpricedRequests`.
 Unknown named models receive a conservative fallback. `fallbackRequests` counts
@@ -725,10 +721,9 @@ these requests; each model row includes `pricingSource` and
 `pricesPerMillionTokensUsd`. `knownCostUsd` includes fallback estimates.
 `knownCostUsd` always contains the priced subtotal. `totalCostUsd` is null
 when pending requests, missing usage or unknown prices prevent a complete estimate.
-Cache writes replace the ordinary input rate: 30m writes cost 1.25× input,
-12h writes 2.5× input. If no lifetime breakdown is reported, remaining writes
-use the default 30m rate. Missing write counts are zero for older models.
-A non-null estimate is not an invoice; use provider billing for reconciliation.
+Write rates replace regular input: 1.25× (30m/default for missing TTL),
+2.5× (12h). Older models: absent writes = 0. Estimates ≠ invoices; reconcile
+with provider billing.
 See [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching).
 Reading stats returns a detached snapshot and never clears the counters.
 State lasts for the PHP runtime (one request in typical PHP-FPM, whole execution

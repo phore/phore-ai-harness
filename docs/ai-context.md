@@ -550,12 +550,11 @@ Top-Level-`instructions` übernimmt OpenAI nicht automatisch; dafür sorgt der
 Harness innerhalb der jeweiligen Operation. Vorbereitete Anweisungen müssen
 deshalb nicht manuell in jeden Aufruf kopiert werden.
 
-`AiInstruction` nur bei Bedarf für kompakte dynamische Anwendungswerte nutzen,
-insgesamt möglichst maximal 200–300 Zeichen pro Request. Jede Tool-Runde sendet
-sie erneut; ab GPT-6.2 gelten sie als uncached Input. Bei mehr als 300 Zeichen
-Entwickler/Nutzer auf Performance- und Kosteneffekte hinweisen und nachfragen,
-ob dies bewusst gewünscht ist oder ein cachefähiger `DeveloperPrompt` genügt.
-Statische Regeln und Felddefinitionen gehören in `DeveloperPrompt`.
+`AiInstruction`: optional, kompakte dynamische Anwendungswerte, empfohlen
+max. 200–300 Zeichen insgesamt/Request. Erneut je Tool-Runde; GPT-6.2+:
+uncached Input. Über 300 Zeichen: Entwickler/Nutzer vor höherer Latenz und
+Mehrkosten warnen; bewusste Nutzung oder cachefähigen `DeveloperPrompt`
+abfragen. `DeveloperPrompt`: statische Regeln/Felddefinitionen.
 
 ```php
 use Phore\AiHarness\AiContext;
@@ -1090,12 +1089,10 @@ separate Anwendungsschritte.
 
 ## Cached-Tokens und Kosten
 
-`debug_log: true` ergänzt `RunStatistics` um `tokens_cached` (Cache-Reads),
-`tokens_uncached`, `tokens_cache_write`, `tokens_cache_write_30m` und
-`tokens_cache_write_12h`. Eigene Logger erhalten dieselben Felder über
-`$event->statistics`. Ein gemeldeter Read-Wert `0` unterscheidet sich von
-fehlenden Angaben (`null`, in der Konsole `n/a`). Fehlende Write-Felder
-zählen bei vorhandenen Input-Tokens als 0 Writes.
+`debug_log: true`: `RunStatistics` mit `tokens_cached` (Reads),
+`tokens_uncached`, `tokens_cache_write`, `tokens_cache_write_30m`,
+`tokens_cache_write_12h`. Eigene Logger: `$event->statistics`. Reads: `0` ≠
+fehlend (`null`/`n/a`). Fehlende Writes = 0 bei gemeldetem Input.
 
 ```php
 phore_ai_text('Fasse den bisherigen Kontext zusammen.', [
@@ -1112,17 +1109,14 @@ echo $usage['totalCostUsd'] === null
 
 Die direkte Variante ist
 `$context->text('Fasse zusammen.', options: ['debug_log' => true])`.
-`AiResponse::getUsage()` liefert die Aufteilung pro Provider-Request,
-`get_ai_usage_stats()` aggregiert sie insgesamt und je Modell.
+`AiResponse::getUsage()`: je Provider-Request. `get_ai_usage_stats()`:
+Gesamt-/Modellstatistik.
 `inputTokens = uncachedInputTokens + cachedInputTokens + cacheWriteTokens`.
-`cacheWrite30mTokens` und `cacheWrite12hTokens` sind gemeldete Teilmengen;
-`cacheHitRate` ist der Anteil gebuchter Cache-Reads am gesamten Input
-(0–1, ohne Input null). Cache-Writes werden statt des regulären Input-Preises
-mit dem 1,25-Fachen (30m) bzw. 2,5-Fachen (12h) berechnet. Nicht nach TTL
-aufgeschlüsselte Writes verwenden den 30m-Preis. `knownCostUsd` enthält den
-preislich bekannten Teilbetrag; `totalCostUsd` bleibt bei unvollständigen
-Angaben `null`. Die bestehenden konservativen Modellpreise liefern eine
-Schätzung, keine tatsächliche Abrechnung.
+`cacheWrite30mTokens`/`cacheWrite12hTokens`: gemeldete TTL-Teilmengen.
+`cacheHitRate` = gebuchte Reads / Input (0–1, ohne Input `null`).
+Write-Tarife statt regulärem Input: 1,25× (30m/fehlende TTL), 2,5× (12h).
+`knownCostUsd`: bepreister Teilbetrag. `totalCostUsd`: `null` bei fehlenden
+Angaben. Konservative Modellpreise: Schätzung, keine Abrechnung.
 
 Response-Verkettung und Prompt-Caching sind getrennte Mechanismen. Ein
 Context- oder Checkpoint-Zeiger garantiert keinen Cache-Hit und verlängert

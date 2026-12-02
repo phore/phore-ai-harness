@@ -8,19 +8,19 @@ use Phore\AiHarness\Usage\CostEstimator;
 
 final readonly class UsageInfoType
 {
-    /** Ordinary input tokens, excluding cache reads and writes. */
+    /** Input excluding cache reads/writes. */
     public int $uncachedInputTokens;
 
-    /** Fraction of all input tokens billed as cache reads; null without input. */
+    /** Cache reads / total input; null without input. */
     public ?float $cacheHitRate;
 
     /**
-     * @param int $inputTokens Total provider input, including cache reads and writes.
-     * @param int $cachedInputTokens Billed cache reads, excluding writes.
+     * @param int $inputTokens Provider total input incl. cache reads/writes.
+     * @param int $cachedInputTokens Billed cache reads only.
      * @param array<string, mixed> $rawUsage Original provider usage.
-     * @param int $cacheWriteTokens All billed cache writes.
-     * @param int $cacheWrite30mTokens Reported 30-minute writes.
-     * @param int $cacheWrite12hTokens Reported 12-hour writes.
+     * @param int $cacheWriteTokens Total billed writes.
+     * @param int $cacheWrite30mTokens Reported 30m writes.
+     * @param int $cacheWrite12hTokens Reported 12h writes.
      */
     public function __construct(
         public int $inputTokens = 0,
@@ -65,7 +65,7 @@ final readonly class UsageInfoType
             ? $usage['output_tokens_details']
             : [];
 
-        // Reads and writes are disjoint subsets of the total input.
+        // Disjoint input subsets; cap reads/writes at total input.
         $cachedInputTokens = max(0, min(self::readInt($inputDetails, 'cached_tokens'), $inputTokens));
         $writeDetails = is_array($inputDetails['cache_write_tokens_details'] ?? null)
             ? $inputDetails['cache_write_tokens_details'] : [];

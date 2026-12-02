@@ -150,7 +150,7 @@ final class GlobalUsageTest extends TestCase
 
         $usage = new GlobalUsage();
         $usage->finish($usage->begin($model), $body);
-        // Missing TTL details use the default write rate, without inventing reported TTL counts.
+        // Missing TTL: 30m pricing, no fabricated TTL counts.
         $usage->finish($usage->begin($model), ['usage' => [
             'input_tokens' => 8000, 'output_tokens' => 200,
             'input_tokens_details' => ['cached_tokens' => 6000, 'cache_write_tokens' => 1000],

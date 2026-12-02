@@ -152,8 +152,7 @@ final class GlobalUsage
      * null if any request is pending, lacks usage, or has no known model price.
      * model/reasoningEffort describe the latest request update, not aggregates.
      * Provider response metadata takes precedence over sent request metadata.
-     * inputTokens includes all input categories; cacheHitRate is the weighted
-     * cachedInputTokens / inputTokens ratio (null without input).
+     * inputTokens includes reads/writes; cacheHitRate = sum(reads) / sum(input), null without input.
      */
     public function getStats(?CostEstimator $estimator = null): array
     {

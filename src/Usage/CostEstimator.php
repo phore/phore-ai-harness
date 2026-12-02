@@ -13,8 +13,8 @@ use InvalidArgumentException;
  * GPT-6.2 Astra/Sol, GPT-6.1 Terra and GPT-6 Luna long-context rates apply
  * above 272,000 input tokens; this estimator uses them for all requests.
  * Other exact entries use published standard rates. See README for the policy.
- * Cache writes use 1.25x (30m) or 2.5x (12h) the selected input rate.
- * Source: https://developers.openai.com/api/docs/guides/prompt-caching
+ * Cache-write rates: 1.25x input (30m), 2.5x (12h).
+ * https://developers.openai.com/api/docs/guides/prompt-caching
  * Excludes tool fees, image/audio generation, taxes and service-tier adjustments.
  */
 final class CostEstimator
@@ -85,12 +85,12 @@ final class CostEstimator
     }
 
     /**
-     * Estimate input, output and total USD from disjoint input categories.
+     * Estimate [input, output, total] USD; null values without a price.
      *
-     * @param int $inputTokens Total input including reads and writes.
-     * @param int $cachedInputTokens Billed cache reads.
-     * @param int $cacheWriteTokens Billed cache writes, including 12h writes.
-     * @param int $cacheWrite12hTokens 12h subset; remaining writes use the default 30m rate.
+     * @param int $inputTokens Total input incl. reads/writes.
+     * @param int $cachedInputTokens Billed reads.
+     * @param int $cacheWriteTokens Total billed writes incl. 12h.
+     * @param int $cacheWrite12hTokens 12h subset; other writes use 30m rate.
      * @return array{0: ?float, 1: ?float, 2: ?float}
      * @example $estimator->estimate('gpt-6.2-sol', 12000, 4000, 500, 7000, 4000);
      * @see \Phore\AiHarness\Result\UsageInfoType::fromResponseBody()
@@ -117,7 +117,7 @@ final class CostEstimator
         $regularInputTokens = $inputTokens - $cachedInputTokens - $cacheWriteTokens;
         $cachedInputPrice = $prices['cachedInput'] ?? $prices['input'];
 
-        // Writes replace the ordinary input rate; they are not an extra token charge.
+        // Price writes instead of regular input; no double billing.
         $inputCostUsd = (
             ($regularInputTokens + 1.25 * $cacheWrite30mTokens + 2.5 * $cacheWrite12hTokens) * $prices['input']
             + $cachedInputTokens * $cachedInputPrice
