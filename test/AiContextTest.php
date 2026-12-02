@@ -9,7 +9,6 @@ use Phore\AiHarness\AiOptions;
 use Phore\AiHarness\Client\AiRequestException;
 use Phore\AiHarness\Client\OpenAiClient;
 use Phore\AiHarness\Context\AiContextRegistry;
-use Phore\AiHarness\DoException;
 use Phore\AiHarness\Edit\FileEditException;
 use Phore\AiHarness\Logging\ConsoleLogger;
 use Phore\AiHarness\Logging\LogEvent;
@@ -34,10 +33,6 @@ final readonly class ContextValue
     public function __construct(public string $value)
     {
     }
-}
-
-final class ContextDoException extends DoException
-{
 }
 
 final class ContextRecordingLogger implements LoggerInterface
@@ -195,59 +190,36 @@ final class AiContextTest extends TestCase
         self::assertArrayNotHasKey('previous_response_id', $this->lastRequest());
     }
 
-    public function testDoAdvancesTheSharedConversationAndReturnsBoolean(): void
+    public function testTaskAdvancesTheSharedConversation(): void
     {
         $context = $this->context();
 
-        self::assertTrue($context->do('Prepare the source.'));
+        self::assertSame('completed', $context->task('Prepare the source.')->status);
         $first = $context->getResponseId();
+        self::assertNotNull($first);
+        self::assertSame('finish', $this->lastRequest()['input'][0]['call_id']);
 
-        self::assertTrue($context->do('Verify the source.'));
-        self::assertSame($first, $this->lastRequest()['previous_response_id']);
+        self::assertSame('completed', $context->task('Verify the source.')->status);
         $second = $context->getResponseId();
+        self::assertNotSame($first, $second);
 
         self::assertSame('ready', $context->text('Summarize the verified source.'));
         self::assertSame($second, $this->lastRequest()['previous_response_id']);
     }
 
-    public function testCoreDoCanReturnFalseOrThrowTypedFailure(): void
+    public function testCoreTaskReportsBlockersWithoutLosingConversation(): void
     {
-        $success = (new PhoreAi($this->client()))
-            ->with(new TextPrompt('Verify source.', allowInstructions: true))
-            ->do();
-        self::assertTrue($success);
-
-        $failure = (new PhoreAi($this->client('do-failure')))
-            ->with(new TextPrompt('Verify source.', allowInstructions: true));
-        self::assertFalse($failure->do());
-
-        try {
-            $failure->do(throw: true);
-            self::fail('Expected DoException was not thrown.');
-        } catch (DoException $error) {
-            self::assertSame('Source verification failed.', $error->getMessage());
-            self::assertSame('The fixture did not find the required evidence.', $error->details);
-            self::assertSame(['source=fixture', 'reason=missing-evidence'], $error->data);
-        }
-
-        $custom = (new PhoreAi($this->client('do-failure')))
+        $ai = (new PhoreAi($this->client('task-blocked')))
             ->with(new TextPrompt('Verify source.', allowInstructions: true));
 
-        $this->expectException(ContextDoException::class);
-        $custom->do(throw: ContextDoException::class);
+        $result = $ai->runTask();
+        self::assertSame('blocked', $result->status);
+        self::assertSame('Source verification failed.', $result->summary);
+        self::assertSame(['Missing evidence'], $result->blockers);
+        self::assertNotNull($ai->getLastResponseId());
     }
 
-    public function testCoreDoRejectsUnrelatedExceptionClassBeforeProviderCall(): void
-    {
-        $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('Custom do exception must extend');
-
-        (new PhoreAi($this->client()))
-            ->with(new TextPrompt('Verify source.', allowInstructions: true))
-            ->do(throw: \RuntimeException::class);
-    }
-
-    public function testDoCanRunPreparedCallbackAndGlobalHelperKeepsTheCursor(): void
+    public function testTaskCanRunPreparedCallbackAndGlobalHelperKeepsTheCursor(): void
     {
         $questions = [];
         $context = $this->context('ask', [new CallbackTool(
@@ -258,10 +230,11 @@ final class AiContextTest extends TestCase
             'ask_user_question',
         )]);
 
-        self::assertTrue(phore_ai_do(
+        $result = phore_ai_task(
             'Ask once if needed and prepare the verified facts for the next step.',
             options: ['ai_context' => $context],
-        ));
+        );
+        self::assertSame('completed', $result->status);
         self::assertCount(1, $questions);
         $prepared = $context->getResponseId();
         self::assertNotNull($prepared);
@@ -1068,7 +1041,7 @@ final class AiContextTest extends TestCase
     {
         $signatures = [
             'phore_ai_text' => ['prompts', 'options'],
-            'phore_ai_do' => ['prompts', 'throw', 'options'],
+            'phore_ai_task' => ['prompts', 'options', 'beforeRequest'],
             'phore_ai_image' => ['prompts', 'options'],
             'phore_ai_struct' => ['prompts', 'className', 'options'],
             'phore_ai_struct_array' => ['prompts', 'className', 'options'],
@@ -1082,7 +1055,7 @@ final class AiContextTest extends TestCase
         self::assertFalse(method_exists(AiContext::class, 'editFile'));
         self::assertFalse(method_exists(AiContext::class, 'editStruct'));
         self::assertSame(['prompts', 'input', 'options'], array_map(static fn (\ReflectionParameter $parameter): string => $parameter->name, (new \ReflectionMethod(AiContext::class, 'text'))->getParameters()));
-        self::assertSame(['prompts', 'throw', 'options'], array_map(static fn (\ReflectionParameter $parameter): string => $parameter->name, (new \ReflectionMethod(AiContext::class, 'do'))->getParameters()));
+        self::assertSame(['prompts', 'options', 'beforeRequest'], array_map(static fn (\ReflectionParameter $parameter): string => $parameter->name, (new \ReflectionMethod(AiContext::class, 'task'))->getParameters()));
         self::assertSame(['prompt', 'choices', 'allowNull', 'options'], array_map(static fn (\ReflectionParameter $parameter): string => $parameter->name, (new \ReflectionMethod(AiContext::class, 'choice'))->getParameters()));
         self::assertSame(['prompt', 'choices', 'min', 'max', 'allowNull', 'options'], array_map(static fn (\ReflectionParameter $parameter): string => $parameter->name, (new \ReflectionMethod(AiContext::class, 'choices'))->getParameters()));
         self::assertSame(['prompt', 'allowNull', 'options'], array_map(static fn (\ReflectionParameter $parameter): string => $parameter->name, (new \ReflectionMethod(AiContext::class, 'yesNo'))->getParameters()));

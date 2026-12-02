@@ -12,11 +12,14 @@ require dirname(__DIR__) . '/vendor/autoload.php';
 // intentionally illustrative; replace it with the real input file.
 
 // Variant A: consecutive helper calls share state through the same name.
-phore_ai_do([
+$result = phore_ai_task([
     'Prüfe die Aussagen der Datei mit aktuellen Quellen im Web.',
     FilePrompt::fromFile('/path/to/File.pdf'),
     new WebAccessTool(),
-], throw: true, options: ['ai_context' => 'article-review']);
+], options: ['ai_context' => 'article-review']);
+if ($result->status !== 'completed') {
+    throw new RuntimeException($result->summary . ': ' . implode('; ', $result->blockers));
+}
 
 $correct = phore_ai_yes_no(
     'Stimmen die zentralen Aussagen des zuvor geprüften Artikels?',
@@ -37,7 +40,10 @@ $context = new AiContext(prompts: [
     new WebAccessTool(),
 ]);
 
-$context->do('Prüfe die Aussagen der Datei mit aktuellen Quellen im Web.', throw: true);
+$result = $context->task('Prüfe die Aussagen der Datei mit aktuellen Quellen im Web.');
+if ($result->status !== 'completed') {
+    throw new RuntimeException($result->summary . ': ' . implode('; ', $result->blockers));
+}
 $context->setCheckpoint('verified');
 
 $correct = $context->yesNo('Stimmen die zentralen Aussagen des zuvor geprüften Artikels?');

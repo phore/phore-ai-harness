@@ -9,6 +9,7 @@ use Phore\AiHarness\Content\AiContent;
 use Phore\AiHarness\Content\AiContentResultSet;
 use Phore\AiHarness\PromptType\PromptType;
 use Phore\AiHarness\Result\ImageResultType;
+use Phore\AiHarness\Result\TaskResultType;
 use Phore\AiHarness\ToolType\ToolType;
 
 /**
@@ -107,20 +108,22 @@ trait AiContextTrait
     }
 
     /**
-     * Execute a work step in the bound conversation.
+     * Execute a task in the bound conversation until explicit completion.
      *
-     * @param string|PromptType|ToolType|array $prompts Instructions and sources.
-     * @param bool|class-string<DoException> $throw Failure handling.
+     * @param string|PromptType|ToolType|array $prompts Task and sources.
      * @param array<string,mixed> $options Per-call options.
-     * @example $mail->ai_do('Verify the supplied facts.', throw: true);
-     * @see AiContext::do()
+     * @param callable(): void|null $beforeRequest Cancellation/budget guard.
+     * @return TaskResultType Status, summary and unresolved blockers.
+     * @throws \Phore\AiHarness\Task\TaskCompletionException If no valid finish_task is received.
+     * @example $result = $mail->ai_task('Verify the supplied facts.');
+     * @see AiContext::task()
      */
-    public function ai_do(
+    public function ai_task(
         string|PromptType|ToolType|array $prompts,
-        bool|string $throw = false,
         array $options = [],
-    ): bool {
-        return $this->ai_context()->do($prompts, $throw, $options);
+        ?callable $beforeRequest = null,
+    ): TaskResultType {
+        return $this->ai_context()->task($prompts, $options, $beforeRequest);
     }
 
     /**

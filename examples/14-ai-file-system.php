@@ -53,13 +53,15 @@ $fileSystem->addFile('/srv/shared/architecture.md');
 
 $fileSystem->resetChangeSet();
 
-$context->do(
+$result = $context->task(
     'Find the deprecated cache adapter, update its use in src and update '
     . 'the matching documentation in docs. If docs/drafts/adapter.md exists, '
     . 'move it to docs/generated/adapter.md if that directory exists. '
     . 'Do not edit architecture.md.',
-    throw: true,
+    options: ['debug_log' => true],
 );
+echo $result->status . ': ' . $result->summary . PHP_EOL;
+print_r($result->blockers);
 
 // Export the actual mutations independently of the AI's textual response.
 $changes = $fileSystem->getChangeSet();

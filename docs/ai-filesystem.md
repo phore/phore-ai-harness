@@ -188,10 +188,10 @@ can correct the mutation and retry. Move hooks receive source and destination
 in `path`/`realPath` and `targetPath`/`targetRealPath` respectively.
 
 ```php
-$fileSystem->getContext()->do(
+$result = $fileSystem->getContext()->task(
     'Move docs/drafts/contact.md to docs/generated/contact.md.',
-    throw: true,
 );
+echo $result->status . ': ' . $result->summary;
 // Direct API equivalent (alternative to the AI call):
 // $fileSystem->move('docs/drafts/contact.md', 'docs/generated/contact.md');
 ```
@@ -235,7 +235,8 @@ $context = new AiContext(prompts: [
 $fileSystem = new AiFileSystem('/srv/website', context: $context, id: 'website');
 
 $fileSystem->resetChangeSet();
-$context->do('Update the contact page headline.', throw: true);
+$result = $context->task('Update the contact page headline.');
+echo $result->status . ': ' . $result->summary;
 
 $changes = $fileSystem->getChangeSet(); // list<FileChange>
 echo json_encode($changes, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR);

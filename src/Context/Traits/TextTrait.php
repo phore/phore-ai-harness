@@ -22,7 +22,7 @@ trait TextTrait
     /**
      * Execute a task with explicit finish_task completion and a resumable cursor.
      *
-     * Intermediate model text is logged as commentary. Normal text(), do() and
+     * Intermediate model text is logged as commentary. Normal text() and
      * structured output operations retain their existing completion semantics.
      *
      * @param string|PromptType|ToolType|array $prompts Task and sources.
