@@ -11,6 +11,7 @@ use Phore\AiHarness\PhoreAi;
 use Phore\AiHarness\PromptType\PromptType;
 use Phore\AiHarness\PromptType\AiInstruction;
 use Phore\AiHarness\PromptType\TextPrompt;
+use Phore\AiHarness\Result\TaskResultType;
 use Phore\AiHarness\ToolType\CallbackTool;
 use Phore\AiHarness\ToolType\RecoverableToolException;
 use Phore\AiHarness\ToolType\ToolType;
@@ -18,6 +19,32 @@ use RuntimeException;
 
 trait TextTrait
 {
+    /**
+     * Execute a task with explicit finish_task completion and a resumable cursor.
+     *
+     * Intermediate model text is logged as commentary. Normal text(), do() and
+     * structured output operations retain their existing completion semantics.
+     *
+     * @param string|PromptType|ToolType|array $prompts Task and sources.
+     * @param array<string, mixed> $options Per-call overrides, including debug_log.
+     * @param callable(): void|null $beforeRequest Cancellation/budget guard before requests and callbacks.
+     * @return TaskResultType Explicit model-reported status, summary and blockers.
+     * @throws \Phore\AiHarness\Task\TaskCompletionException If no valid finish_task is received.
+     * @example $result = $context->task('Update all affected files.', options: ['debug_log' => true]);
+     * @see PhoreAi::runTask()
+     */
+    public function task(
+        string|PromptType|ToolType|array $prompts,
+        array $options = [],
+        ?callable $beforeRequest = null,
+    ): TaskResultType {
+        return $this->executeAi(
+            Toolkit::normalizePromptItems($prompts),
+            $options,
+            static fn (PhoreAi $ai): TaskResultType => $ai->runTask($beforeRequest),
+        );
+    }
+
     /**
      * Generate text, or edit a supplied string through bounded replacements.
      * Null input generates; an empty string is a real editing target. Editing
