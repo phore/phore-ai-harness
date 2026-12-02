@@ -13,9 +13,9 @@ $context = new AiContext(
 );
 
 $tag = $context->choice('Welcher Tag passt am besten?', ['news', 'guide', 'review']);
-// returns: 'guide'
+// Example: 'guide'
 
-// prompt=null uses: "Choose exactly one option that best matches the current context."
+// null prompt: select using the current context and option descriptions.
 $tag = $context->choice(
     null,
     [
@@ -25,7 +25,7 @@ $tag = $context->choice(
     ],
     options: ['model' => 'gpt-5-mini'],
 );
-// returns: 'guide'
+// Example: 'guide'
 
 $priority = $context->choice(
     'Welche Priorität passt?',
@@ -34,7 +34,7 @@ $priority = $context->choice(
         20 => 'Normale Bearbeitung ohne akuten Blocker.',
     ],
 );
-// returns: 20
+// Example: 20
 
 $tags = $context->choices(
     'Welche Tags passen?',
@@ -43,41 +43,39 @@ $tags = $context->choices(
     max: 2,
     options: ['selected' => ['guide']],
 );
-// returns: ['guide', 'review']
+// Example: ['guide', 'review']
 
-// prompt=null includes min/max in the generated prompt.
+// Default prompt includes min/max.
 $tags = $context->choices(null, ['news', 'guide', 'review'], min: 0, max: 2);
-// returns: ['guide']
+// Example: ['guide']
 
 $ready = $context->yesNo('Ist der Artikel anhand des bisherigen Kontexts veröffentlichungsreif?');
-// returns: true
+// Example: true
 
 $maybeReady = $context->yesNo(
     'Ist die Quellenlage vollständig genug?',
     allowNull: true,
 );
-// returns: true, false or null when the context is insufficient
+// bool; null if context is insufficient
 
 $ranking = $context->rank(
     'Sortiere die Tags nach Relevanz.',
     ['news', 'guide', 'review'],
 );
-// returns: ['guide', 'news', 'review']
+// Example: ['guide', 'news', 'review']
 
 $score = $context->score('Wie gut passt der Artikel zur Zielgruppe?');
-// returns: 0.82
+// Example: 0.82
 
 $maybeScore = $context->score(
     'Wie sicher ist die Aussage zur noch nicht genannten Zielregion?',
     allowNull: true,
 );
-// returns: null when the context is insufficient
+// null if context is insufficient
 
-// With allowNull=false (the default), an explicitly undetermined result raises
-// TaskErrorException instead of guessing.
+// An undetermined result with allowNull=false throws TaskErrorException.
 
-// One image can also seed a context and then be queried repeatedly. Run this
-// example with a local screenshot path as its first CLI argument.
+// Optional image context: pass a screenshot path as CLI argument 1.
 if (isset($argv[1])) {
     $imageContext = new AiContext(
         prompts: [ImagePrompt::fromFile($argv[1])],
@@ -85,17 +83,17 @@ if (isset($argv[1])) {
     );
 
     $hasForm = $imageContext->yesNo('Ist auf dem Screenshot ein Formular sichtbar?', allowNull: true);
-    // returns: true, false or null
+    // bool or null
 
     $pageType = $imageContext->choice(
         'Welche Art Seite ist am ehesten zu sehen?',
         ['homepage', 'contact', 'article', 'unknown'],
     );
-    // returns: 'contact'
+    // Example: 'contact'
 
     $visualScore = $imageContext->score(
         'Wie klar ist die visuelle Hierarchie der Seite?',
         allowNull: true,
     );
-    // returns: 0.74 or null
+    // Example: 0.74; null if undetermined
 }

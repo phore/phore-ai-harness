@@ -1,46 +1,31 @@
 # phore-ai-harness
 
-PHP helpers for the OpenAI Responses API, typed results, shared conversation
-contexts and targeted text/file editing. Prefer the global `phore_ai_*`
-functions for normal use; their existing signatures remain supported.
+PHP helpers for the OpenAI Responses API: typed results, multi-step
+conversations, tool calls, text/file/DTO edits, image generation and audio
+transcription. PHP >= 8.5; schema generation, validation and hydration via
+phore/schema.
 
-## Optional Browserless / Chromium tools
-
-An optional Browserless/Chromium integration is available in
-[`src/Tools/Browser/`](src/Tools/Browser/README.md) for bounded screenshots, DOM,
-CSS and console inspection. Applications install its optional browser driver and
-register the tool set explicitly; the harness core has no browser dependency.
+- [AI Usage Info](.ai-usage-info.md): concise API and example index.
+- [Context API](docs/ai-context.md): state, prompts, options and edit contracts.
+- [AI content](docs/ai-content.md), [AI filesystem](docs/ai-filesystem.md),
+  [struct patches](docs/struct-patch.md): specialized APIs.
 
 ## Quick start: functions first
 
-For a one-shot request, start with the global helper. Common runtime options are
-shown once here, directly on the call:
-
-```php
-echo phore_ai_text('Write a four-line poem about a rainy autumn morning.', [
-    'client' => null,
-    'model' => 'gpt-5-mini',
-    'reasoning' => ['effort' => 'medium'],
-    'timeout' => 120,
-    'connect_timeout' => 10,
-    'debug_log' => true,
-]);
+```bash
+composer require phore/ai-harness
 ```
 
-Normally omit options you do not need. `client => null` resolves the configured
-default client/credentials; the default reasoning setting is low effort.
+With Composer autoloading and configured credentials:
 
-Use the optional context or per-call option `max_output_tokens` (positive
-integer) to limit output. Null or omission uses the provider default.
-Use `max_callback_rounds` (positive integer) to bound callback rounds per
-operation, including corrections. Null or omission allows unlimited rounds.
+```php
+echo phore_ai_text('Summarize the project status.', ['model' => 'gpt-5-mini']);
+```
 
 ### API credentials
 
-The default Keystore discovers OpenAI credentials from the environment or
-`/var/run/secrets/open_ai` (usually also accessible as `/run/secrets/open_ai`).
-To use an application-configured secret file instead, configure the Keystore
-before the first AI call:
+The default Keystore reads OpenAI credentials from the environment or
+`/var/run/secrets/open_ai`. Configure a different path before the first call:
 
 ```php
 use Phore\AiHarness\Keystore\Keystore;
@@ -48,244 +33,417 @@ use Phore\AiHarness\Keystore\Keystore;
 Keystore::instance()->addKeyFromFile('/run/secrets/open_ai');
 ```
 
-No OpenAiClient construction is needed. Existing clients keep their original
-credentials; configure the key before creating or using a context.
+No custom client required. Existing clients retain their original credentials.
 
 ### Convenience functions
 
-Use the helpers for isolated one- or two-shot work:
+| Function | Result |
+|---|---|
+| `phore_ai_text()` | Generated or edited string |
+| `phore_ai_do()` | Work step; boolean success |
+| `phore_ai_choice()` / `phore_ai_choices()` | One or multiple values |
+| `phore_ai_yes_no()` | Boolean, optionally null |
+| `phore_ai_rank()` / `phore_ai_score()` | Sorted values / score 0–1 |
+| `phore_ai_struct()` / `phore_ai_struct_array()` | New DTO / DTO list |
+| `phore_ai_edit_struct()` | Patched DTO copy |
+| `phore_ai_image()` | ImageResultType |
+| `phore_ai_speech_to_text()` | Transcript |
+| `phore_ai_edit_file()` | Edits explicit files |
+| `get_last_ai_request()` / `get_last_ai_response()` | Latest request / response |
+| `get_ai_usage_stats()` | Process-wide usage and estimated cost |
 
-| Function | Purpose |
-| --- | --- |
-| `phore_ai_text()` | generate or edit text |
-| `phore_ai_do()` | perform a work step without returning user-facing text |
-| `phore_ai_choice()` / `phore_ai_choices()` | select one or several values |
-| `phore_ai_yes_no()` | boolean decision, optionally `null` |
-| `phore_ai_rank()` / `phore_ai_score()` | rank values or return a `0.0..1.0` score |
-| `phore_ai_struct()` / `phore_ai_struct_array()` | hydrate one DTO or a DTO list |
-| `phore_ai_edit_struct()` | patch an existing DTO |
-| `phore_ai_image()` | generate an image |
-| `phore_ai_speech_to_text()` | transcribe a completed audio recording |
-| `phore_ai_edit_file()` | edit one or more explicit files |
-| `get_last_ai_request()` / `get_last_ai_response()` | inspect the latest request/response |
-| `get_ai_usage_stats()` | inspect process-wide usage and estimated cost |
-
-A file can be attached directly to a one-shot call:
+Use global helpers for independent requests. Attach source files directly:
 
 ```php
 use Phore\AiHarness\PromptType\FilePrompt;
 
 $summary = phore_ai_text([
-    'Summarize the important claims in three bullets.',
+    'Summarize the file in three bullets.',
     FilePrompt::fromFile('/path/to/File.pdf'),
 ]);
 ```
 
-### Speech-to-text
+[Example 01](examples/01-basic-functions.php).
 
-Transcribe raw audio bytes (not base64) from a completed recording:
+### Speech-to-text
 
 ```php
 $text = phore_ai_speech_to_text($audioBytes, 'webm');
-echo $text;
 ```
 
-The default model is `gpt-transcribe`. Supported formats include WebM, MP4/M4A,
-Ogg, WAV, MP3 and FLAC; the maximum size is 25 MB. Optional named arguments
-`model`, `prompt` and `client` let you select the transcription model, supply
-vocabulary hints or use a configured `OpenAiClient`. No conversation is needed.
+Completed recording, raw bytes (not base64), max. 25 MB. Formats include
+WebM, MP4/M4A, Ogg, WAV, MP3 and FLAC. Default: `gpt-transcribe`.
+Optional named arguments: `model`, `prompt`, `client`. No conversation.
 
-### Edit text and return a separate reply
+## When several requests belong together
 
-For a simple string edit, `phore_ai_text()` with `options['input']`
-returns the edited string. To edit text and also receive a separate
-user-facing reply, pass an `EditableTextPrompt` in the prompt array:
+Global helpers share state through the same `options['ai_context']` string.
+A typo selects a new context. Prefer one `AiContext` for repeated operations:
+
+```php
+use Phore\AiHarness\AiContext;
+use Phore\AiHarness\PromptType\FilePrompt;
+use Phore\AiHarness\ToolType\WebAccessTool;
+
+$context = new AiContext(prompts: [
+    FilePrompt::fromFile('/path/to/article.pdf'),
+    new WebAccessTool(),
+]);
+$context->do('Verify the claims against current web sources.', throw: true);
+$context->setCheckpoint('verified');
+$correct = $context->yesNo('Are the central claims correct?');
+$summary = $context->text('Summarize necessary corrections.');
+```
+
+Prepared prompts and tools share the conversation cursor. `do()` performs
+work without a text result; `throw: true` raises DoException on failure.
+[Example 02](examples/02-context.php) compares both APIs; subsequent examples
+use AiContext. Replace illustrative file paths with real inputs.
+
+### State, checkpoints and sessions
+
+- `setCheckpoint()` / `rollback()`: save/restore the cursor and applied
+  skill catalog state, not the collection itself, file writes, tool side
+  effects or cost.
+- `clone $context`: independent cursor/checkpoint branch; external
+  dependencies and toolset objects remain shared.
+- `exportState()` / `importState()`: persist across PHP requests.
+
+```php
+session_start();
+
+$context = new AiContext(prompts: [new WebAccessTool()]);
+if (isset($_SESSION['ai_state'])) {
+    $context->importState($_SESSION['ai_state']);
+}
+$answer = $context->text($userMessage);
+$_SESSION['ai_state'] = $context->exportState();
+```
+
+Export includes provider/cursor metadata, checkpoints and applied catalog
+fingerprints, not prompts, skill files, tools, client or model. Rebuild the
+matching setup before import. Provider/setup mismatches fail by default;
+`ResumeOptions::ON_MISMATCH_RESTART` explicitly starts fresh.
+Import is not configuration migration. Provider retention limits resume.
+
+### Resume a single response ID
+
+```php
+use Phore\AiHarness\PromptType\DeveloperPrompt;
+
+$context = new AiContext(
+    prompts: [new DeveloperPrompt('You assist a source code editor.')],
+    options: ['model' => 'gpt-5-mini'],
+);
+$context->text('Initialize the editor context.');
+$baseId = $context->getResponseId();
+
+// Next HTTP request: rebuild the same configuration.
+$context = new AiContext(
+    prompts: [new DeveloperPrompt('You assist a source code editor.')],
+    options: ['model' => 'gpt-5-mini'],
+);
+$context->resumeFromResponseId($baseId);
+$suggestion = $context->text('Complete this expression: const value =');
+$latestId = $context->getResponseId();
+```
+
+- Chat: return the latest response ID with each answer, resend with the next
+  message. No transcript needs to be stored or resent.
+- Independent suggestions: reuse the same base ID. Null starts a new root.
+- Authorize IDs for the current user/scope; an ID is not an authorization
+  token. Raw-ID resume clears checkpoints and queued sources, reuses
+  developer history and does not validate the setup hash.
+- Use export/import for checkpoints, setup validation and catalog fingerprint.
+  Rebuild matching developer rules, tools and skills in either mode.
+- Provider storage: OpenAI default (`store: true`), normally 30 days,
+  subject to data retention settings and context limits. Storage ≠ caching.
+
+[Example 16](examples/16-chat-resume-conversation.php) simulates the JSON
+roundtrip. [Signed conversation IDs](docs/ai-context.md#signierte-conversation-ids-für-http-clients).
+
+### Persistent developer rules and operation instructions
+
+| Prompt | Transport | Lifetime |
+|---|---|---|
+| Prepared `DeveloperPrompt` | `input`, role developer | Once at root; retained in chained history |
+| Later `DeveloperPrompt` | New developer message | Persistent rule update |
+| `AiInstruction` | Top-level `instructions` | Current operation, resent each tool round; prepared instances apply each operation |
+| `SystemPrompt` / `DefaultSystemPrompt` | Top-level `instructions` | Deprecated, operation-scoped |
+
+```php
+use Phore\AiHarness\PromptType\AiInstruction;
+use Phore\AiHarness\PromptType\DeveloperPrompt;
+
+$context = new AiContext(prompts: [
+    new DeveloperPrompt('You assist a source code editor. Explain changes concisely.'),
+]);
+$first = $context->text('Explain HTTP caching.');
+$second = $context->text([
+    new AiInstruction('Use exactly one sentence for this answer.'),
+    'Summarize that explanation.',
+]);
+$third = $context->text('Explain the trade-offs in more detail.');
+```
+
+`DeveloperPrompt`: cacheable persistent rules and field definitions.
+`AiInstruction`: optional compact trusted dynamic values only (mode, policy,
+output parameters), recommended max. 200–300 characters/request. Resent on
+each tool round; uncached input on GPT-6.2+. Above 300 characters, warn the
+developer/user about cost and latency; ask whether intentional or prefer a
+cacheable `DeveloperPrompt`. No enforced character limit.
+
+Use user/source prompts for tasks and data; load skills on demand. New roots
+without explicit rules receive `DefaultDeveloperPrompt` once. Tool results
+and skill bodies never become developer messages.
+
+Keep initial developer messages, tools and their order stable. Output format
+and reasoning changes can alter the provider prefix; the generic harness does
+not translate these into model-specific `configuration_update` items.
+Response chaining reduces HTTP payload repetition, not context or all input
+charges. Cache hits remain provider-dependent.
+
+**Migration:** replace durable `SystemPrompt` with `DeveloperPrompt`, temporary
+guidance with `AiInstruction`. Start new conversations; v1 state cannot be
+imported as v2. Rebuild identical setup before import.
+
+[Conversation state](https://developers.openai.com/api/docs/guides/conversation-state),
+[prefix stability](https://developers.openai.com/api/docs/guides/keep-prefix-unchanged),
+[prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching).
+
+### Preferred: prompts from files
+
+```php
+use Phore\AiHarness\PromptType\PromptFile;
+
+$context = new AiContext(prompts: [
+    new PromptFile(__DIR__ . '/prompts/review.prompt.md'),
+]);
+$result = $context->text('Run the review.');
+```
+
+`PromptFile` defines the prompt; `FilePrompt` attaches source material.
+Frontmatter supports `description`, ordered `extends`, `references`,
+`requires_aliases`. Paths resolve relative to the declaring file.
+Data prompts (`TextPrompt`, `FilePrompt`, `ImagePrompt`, `AudioPrompt`,
+`StructPrompt`) default to `allowInstructions: false`; references require
+explicit `allow_instructions: true` to supply instructions.
+[Frontmatter format and resolved request](examples/frontmatter-prompt/README.md).
+
+## Typed results and edits
+
+### Simple typed decisions
+
+```php
+$tag = $context->choice('Which tag fits?', ['news', 'guide', 'review']);
+$tags = $context->choices(null, ['news', 'guide', 'review'], min: 1, max: 2);
+$ready = $context->yesNo('Is the draft ready?', allowNull: true);
+$ranking = $context->rank('Rank by relevance.', ['news', 'guide', 'review']);
+$score = $context->score('How well does the draft fit the audience?');
+```
+
+Null prompt uses the method's default. Choices accept lists or value =>
+description maps; `choices()` also accepts `selected` in options.
+`yesNo()` and `score()` allow explicit uncertainty with `allowNull: true`;
+otherwise an undetermined result raises TaskErrorException.
+[Example 03](examples/03-simple-types.php).
+
+### Structured results
+
+```php
+final readonly class Article
+{
+    public function __construct(public string $title, public string $summary) {}
+}
+
+$article = $context->struct('Generate an article proposal.', Article::class);
+$edited = $context->struct('Shorten only the title.', $article);
+$articles = $context->structArray('Generate three proposals.', Article::class);
+```
+
+Class name = generation; object = JSON Patch. Original stays unchanged,
+schema/hash/patch checks apply, no full-rewrite fallback. Prepared tools are
+available; tools passed directly to an object-patch call are not supported.
+DTO list may be empty. See [struct patches](docs/struct-patch.md) for
+`addressing`, `expected_hash`, `dry_run`, `return_patch` and errors;
+[example 06](examples/06-internet-search-struct.php) combines web search and DTOs.
+
+### Targeted text and file edits
+
+```php
+$edited = $context->text('Correct spelling.', input: 'Welcome to our practce.');
+$summary = $context->file(
+    'Correct spelling in both files.',
+    ['/path/to/intro.md', '/path/to/contact.md'],
+);
+```
+
+A set string (including empty) is an edit target; null generates text.
+`file()` takes paths to UTF-8 text files, not contents. Missing files can be created in
+existing directories; unreadable files fail. `output_class` optionally
+returns a typed operation report instead of a string.
+
+Both edit types use exact search/replacement pairs against the original
+snapshot. `search: null` is a full rewrite, the sole edit for that target.
+A failed file remains unchanged; valid edits to other files can succeed.
+No cross-file transaction. Partial errors: `FileEditException::$files`.
+[Full edit contracts](docs/ai-context.md).
+
+<a id="edit-text-and-return-a-separate-reply"></a>
+<a id="edit-multiple-texts-and-return-a-structured-report"></a>
+<a id="edit-multiple-texts-while-chatting"></a>
+
+### Editable text inputs: edit and return a separate result
 
 ```php
 use Phore\AiHarness\PromptType\EditableTextPrompt;
 
 $draft = new EditableTextPrompt('Welcome to our practce.', alias: 'draft');
-$message = phore_ai_text([
-    'Correct the spelling in draft and explain what changed.',
-    $draft,
+$message = phore_ai_text(['Correct draft and explain the change.', $draft]);
+echo $message;                       // Explanation
+echo $draft->getContent();           // Expected: Welcome to our practice.
+echo $draft->getOriginalContent();   // Welcome to our practce.
+```
+
+For the edited string alone, use `phore_ai_text(..., ['input' => $string])`.
+For independent edits and a separate reply, flag or DTO, use editable inputs
+with `text()`, `do()` or `struct()`. Tools are registered automatically;
+each target is identified by its unique alias. No filesystem access.
+
+Multiple targets can be edited in one request. A DTO report can describe
+completed and pending edits without duplicating text. The report is
+model-generated; inspect `hasChanges()` and `getContent()` for actual
+changes. Applied edits survive provider/structured-response failures.
+
+Keep input objects for follow-ups. Prepare them on a context or pass
+additional inputs in a running conversation's prompt array.
+`setContent()` and `reset()` support application-managed undo.
+Persist contents separately from response ID/state across PHP requests.
+[Example 17](examples/17-text-edit-tool.php) shows chat, one-shot, boolean
+and typed-report variants.
+
+### Image generation
+
+```php
+$image = $context->image('Create a simple rocket icon.', [
+    'size' => '1024x1024',
+    'output_format' => 'png',
+    'quality' => 'medium',
+    'background' => 'transparent',
 ]);
-echo $message; // AI's explanation.
-echo $draft->getContent(); // Expected: Welcome to our practice.
-echo $draft->getOriginalContent(); // Welcome to our practce.
+$image->saveToFile('/path/to/rocket.png');
 ```
 
-When no conversational reply is needed, use the same editable input with
-`phore_ai_do()`. It returns a boolean success flag, not the edited text:
+Returns ImageResultType; no automatic file write. An explicitly supplied
+ImageGenerationTool keeps its own generation settings.
+
+## Tools and callbacks
+
+Prepare tools in `AiContext` or pass them in a one-shot prompt array.
+Built-in tools: WebAccessTool, FileSearchTool, CodeInterpreterTool,
+ImageGenerationTool, ComputerUseTool, McpTool, LocalShellTool, CallbackTool,
+TaskErrorTool. TaskErrorTool stops work when required information is missing
+or contradictory. [MCP configuration](examples/07-mcp-tool.php).
+
+### Callbacks and `do()`
 
 ```php
-$ok = phore_ai_do(['Rewrite draft as a friendly greeting.', $draft]);
-echo $draft->getContent();
-```
-
-Both helpers automatically expose the shared editing tools for their inputs.
-No explicit context or file is required. Keep the object to retrieve the
-latest text or pass it to another call. See [example 17](examples/17-text-edit-tool.php).
-
-### Edit multiple texts and return a structured report
-
-Use `EditableTextPrompt` when an operation must modify one or more independent
-texts and also return a useful result for the application. For example, a
-website editor can update an introduction, footer and contact section in the
-same AI task, while returning a completion report for a UI or another process.
-The edited text stays in each input object; the response can be a message
-(`phore_ai_text()`), a success flag (`phore_ai_do()`), or a typed DTO
-(`phore_ai_struct()`). No need to return complete texts inside the DTO or parse
-them out of the model's explanation.
-
-```php
-class PendingTextEdit
-{
-    public string $alias;
-    public string $reason;
-}
-
-class TextEditReport
-{
-    public int $completedCount;
-    public string $message;
-
-    /** @var PendingTextEdit[] */
-    public array $pending;
-}
-
-$intro = new EditableTextPrompt('Welcome to our practce.', alias: 'intro');
-$footer = new EditableTextPrompt('Contakt us.', alias: 'footer');
-$contact = new EditableTextPrompt('Phone: TBD', alias: 'contact');
-
-$report = phore_ai_struct([
-    'Correct intro and footer. Replace TBD in contact with our verified phone number. '
-    . 'Do not invent missing facts. Complete independent edits even if others are blocked. '
-    . 'Count targets whose requested edits were completed. Report unfinished targets by alias and reason.',
-    $intro,
-    $footer,
-    $contact,
-], TextEditReport::class);
-
-echo $intro->getContent();   // Expected: Welcome to our practice.
-echo $footer->getContent();  // Expected: Contact us.
-echo $contact->getContent(); // Expected: Phone: TBD
-echo $report->message;
-echo $report->completedCount; // Expected: 2
-foreach ($report->pending as $pending) {
-    echo $pending->alias . ': ' . $pending->reason;
-}
-```
-
-In this example, two texts can be corrected and the contact section remains
-unchanged because no verified phone number was supplied. The expected report
-has `completedCount: 2` and a pending entry for `contact` with the reason.
-The application can present the report or forward pending tasks for manual
-completion or a later AI call. The report is model-generated; use
-`hasChanges()` and `getContent()` to inspect actual changes. A failed provider
-or invalid structured response can throw an exception; already applied edits
-are not automatically rolled back. See [example 17](examples/17-text-edit-tool.php).
-
-## When several requests belong together
-
-The functional API can share a conversation by repeating exactly the same
-`ai_context` name:
-
-```php
-use Phore\AiHarness\PromptType\FilePrompt;
-use Phore\AiHarness\ToolType\WebAccessTool;
-
-phore_ai_do([
-    'Verify the claims in this file against current web sources.',
-    FilePrompt::fromFile('/path/to/File.pdf'),
-    new WebAccessTool(),
-], throw: true, options: ['ai_context' => 'article-review']);
-
-$correct = phore_ai_yes_no(
-    'Are the central claims in the previously checked article correct?',
-    options: ['ai_context' => 'article-review'],
-);
-
-$summary = phore_ai_text(
-    'Summarize the corrections that are needed.',
-    ['ai_context' => 'article-review'],
-);
-```
-
-This is the same underlying context mechanism as the object API. The string name
-is convenient, but a typo or renamed identifier silently selects another
-context. For repeated, stateful work, prefer one `AiContext` object:
-
-```php
-use Phore\AiHarness\AiContext;
+use Phore\AiHarness\ToolType\CallbackTool;
 
 $context = new AiContext(prompts: [
-    FilePrompt::fromFile('/path/to/File.pdf'),
-    new WebAccessTool(),
+    new CallbackTool(
+        static fn (string $customerId): array => ['customerId' => $customerId, 'status' => 'active'],
+        name: 'load_customer',
+    ),
 ]);
-
-$context->do('Verify the claims in this file against current web sources.', throw: true);
-$context->setCheckpoint('verified');
-$correct = $context->yesNo('Are the central claims in the checked article correct?');
-$summary = $context->text('Summarize the corrections that are needed.');
+$context->do('Load customer C-1001 and retain the facts.', throw: true);
+$status = $context->text('What is the customer status?');
 ```
 
-From this point on, the detailed examples use `AiContext`; the helper functions
-delegate to the same operations and do not need a parallel explanation.
+<a id="multimodal-callback-results"></a>
+
+PHP callable signature/PHPDoc supplies the schema. Callback return formats:
+
+| Type | Tool result |
+|---|---|
+| String | Text, including Markdown or already encoded JSON |
+| Array / DTO | JSON |
+| AiImage / ImagePrompt | Visual input |
+| MultiPrompt | Non-empty list of text, images or files |
+
+`MultiPrompt` is a callback result, not a regular input. Set instructions
+and optional alias per image; embedded data remains untrusted by default.
+Images require a vision-capable model; function-tool audio output unsupported.
+[Example 05](examples/05-callback-tool.php) accepts optional desktop/mobile
+screenshots; [example 04](examples/04-do.php) shows a work step and follow-ups.
+
+Only RecoverableToolException returns retryable tool feedback. Other
+callback exceptions and argument decoding/validation/binding failures
+propagate. `max_callback_rounds` limits the rounds per invocation.
+
+### Toolsets
+
+Implement AiToolSet to group related ToolType instances. Register through
+`addToolSet()`; inspect using `hasToolSet()` and `getToolSet()`.
+One instance per concrete class per context. The same instance can be shared;
+context clones share those objects. Export does not serialize toolsets.
+[Example 13](examples/13-tool-set.php).
+
+### Final response text and tool return formats
+
+`AiResponse::getOutputText()` selects final_answer assistant text, otherwise
+legacy assistant text without a phase. Commentary, reasoning and tool items
+are excluded; nonempty structured output takes precedence over output_text.
+Raw response and stream events stay available. Check completion separately.
 
 ### Agent Skills
 
-An `AiContext` supports a single mutable `SkillCollection`. Discover local
-`SKILL.md` directories recursively; the model receives names and descriptions
-first and can load the full instructions, references and assets when necessary:
-
 ```php
-$context = new \Phore\AiHarness\AiContext();
+$context = new AiContext();
 $context->skills()->addDirectory(__DIR__ . '/.agents/skills');
 echo $context->text('Use the relevant skill to complete this task.');
 ```
 
-By default scripts cannot execute. For trusted skills only, enable *all*
-executables under their `bin/` and `scripts/` directories:
+One mutable SkillCollection per context. Recursive discovery via
+`addDirectory()`, single paths/wildcards via `add()`; unique skill names.
+Alternatively register a SkillCollection via `addToolSet()`.
+`initialLoad: true` in options loads the full SKILL.md once at root as
+user context. Other bodies load on demand; references/assets are readable.
+Catalog (name, description, policy) is a DeveloperPrompt at root; changes
+append one replacement on the next call. Unchanged catalogs are not resent.
+
+Generic tools: skill_list, skill_load, skill_list_references,
+skill_read_reference, skill_list_assets, skill_read_asset, skill_list_scripts.
+Reads are restricted to the corresponding skill directories.
+Reference/asset pagination: offset 0, maxBytes 32768 by default (4–65536);
+both required in strict tool schema. Follow nextOffset until null.
+Response: path, encoding, content, offset, totalBytes, nextOffset.
+Offsets count source bytes, UTF-8 boundaries preserved; decode each binary
+page before concatenating. Whole file max. 1 MiB. SKILL.md is not paginated.
+Direct `Skill::readFile($path)` returns full content by default; explicit
+offset/maxBytes activates range reads (null maxBytes = remaining content).
+
+**Execution disabled by default.** Enable only for trusted skills:
 
 ```php
 $context->skills()->addDirectory(
     __DIR__ . '/trusted-skills',
-    options: ['allowExec' => true],
+    options: ['allowExec' => true, 'execTimeout' => 60],
 );
 ```
 
-The same collection can also be registered explicitly with
-`$context->addToolSet($skills)`. `add()` supports explicit skills and wildcards
-with optional `options: ['initialLoad' => true]`. Names must be unique.
-The catalog and its bounded instruction policy are sent as a `DeveloperPrompt`
-when the conversation starts. An unchanged catalog is not appended again;
-changing the collection sends one replacement catalog on the next call.
-`initialLoad` adds the selected bodies as user context only at conversation
-start. Later `skill_load` calls return ordinary `function_call_output` items,
-linked by `call_id`; skill bodies are never promoted to developer messages.
-References/assets are readable without granting execution. A single generic
-set of tools supports all skills.
-`skill_read_reference` and `skill_read_asset` return pages of up to 32 KiB by
-default, with a maximum of 64 KiB. Their strict tool schemas require `offset`
-and `maxBytes`: start with `0` and `32768`. These values address source bytes;
-follow `nextOffset` until it is null when the complete resource is needed.
-UTF-8 characters stay intact; decode each binary page from base64 before
-concatenating it. The 1 MiB limit still applies to the whole file. These limits
-do not shorten `SKILL.md` or `initialLoad`. Direct PHP `Skill::readFile($path)`
-calls retain their full-resource default.
-With `debug_log` enabled, a brief catalog of skill names and one concise
-lifecycle event per skill load, resource read or script execution are logged;
-contents and command output are omitted. Both `add()` and `addDirectory()`
-accept `options: ['execTimeout' => 60]` (seconds; default 30) to terminate
-long-running skill scripts and report a timeout error.
-See [`examples/15-skills.php`](examples/15-skills.php) and the
-[`AI Usage Info`](.ai-usage-info.md) for the complete API and permissions.
+skill_exec can run any executable under registered skills' bin/ and scripts/.
+PHP-process permissions, **no sandbox**; no shell interpolation.
+Returns exitCode, stdout, stderr; output limit 1 MiB. Positive execTimeout
+in seconds (default 30); timeout terminates the process and throws
+RuntimeException. Reference/asset access does not require execution.
+
+Debug logs show skill names on catalog change and concise load/read/exec
+events (status, relative path, exit code), not file contents, arguments or
+stdout/stderr. Registry lookup returns the same collection; import requires
+matching setup including skills. [Example 15](examples/15-skills.php).
 
 ### AI file system
-
-Attach an `AiFileSystem` to an existing context to let the AI search, read and
-edit selected files within a directory. The policy controls each operation
-independently:
 
 ```php
 use Phore\AiHarness\FileSystem\AiFileSystem;
@@ -305,429 +463,136 @@ $fileSystem = new AiFileSystem(
         movable: ['docs/drafts/*', 'docs/generated/*'],
     ),
 );
-
 $context->do('Correct spelling in docs/contact.md.', throw: true);
-$changes = $fileSystem->getChangeSet(); // FileChange DTOs with old/new contents.
+$changes = $fileSystem->getChangeSet();
 ```
 
-Create, delete and move are denied by default. Empty allowlists deny the
-respective operation; `['*']` permits all paths inside the filesystem boundary.
-Ignored paths take precedence; moves require permission for both source and
-destination. Changes are applied to real files, not just returned as text.
-Use `getChangeSet()` to inspect changes, including created, deleted and moved
-files. See [AI file system](docs/ai-filesystem.md) for explicit files, revision
-history, path restrictions and the full API.
+- One optional root plus explicit files; multiple roots require separate
+  instances/IDs. Without context the filesystem creates its own.
+- Default policy: search/edit only. Explicit create/delete/move permissions;
+  empty allowlist denies, '*' permits within boundary; ignore takes
+  precedence. Moves require both paths and never overwrite.
+- Files are discovered/read on demand and edited in place. Hooks validate
+  mutations; failing after-hook rolls back the mutation.
+- ChangeSet returns old/new contents, status and paths as FileChange DTOs;
+  resetChangeSet starts a new tracking interval, not a new revision history.
+- Revision history: MemoryRevisionStore by default; SqliteRevisionStore
+  for persistence. Both retain content and existence.
 
-### State, checkpoints and sessions
+[Filesystem API](docs/ai-filesystem.md), [example 14](examples/14-ai-file-system.php).
 
-`setCheckpoint()` and `rollback()` preserve and restore the conversation cursor
-and its applied catalog state. They do not undo file writes, tool side effects
-or incurred cost. `clone $context`
-creates an independent cursor/checkpoint branch while external dependencies are
-still shared.
+### Optional Browserless / Chromium tools
 
-For a chat that spans HTTP requests, persist the exported state in the session
-and rebuild the same prepared prompt/tool setup before importing it:
+Optional driver and explicit toolset registration; no browser dependency in
+the core. Bounded screenshots, DOM, CSS and console inspection.
+[Browser README](src/Tools/Browser/README.md).
 
-```php
-session_start();
+<a id="reasoning-options"></a>
 
-$context = new AiContext(prompts: [new WebAccessTool()]);
-if (isset($_SESSION['ai_state'])) {
-    $context->importState($_SESSION['ai_state']);
-}
+## Runtime options
 
-$answer = $context->text($userMessage);
-$_SESSION['ai_state'] = $context->exportState();
-```
+Constructor defaults can be overridden per call. AiOptions is an optional
+typed equivalent to the options array.
 
-The export contains provider/cursor metadata, checkpoints and the applied skill
-catalog fingerprints, not prompts, skill files, tools, client or model.
-Provider/setup mismatches fail by default; provider-side response retention
-still limits how long a cursor can be resumed. Rebuild the prepared configuration
-that matches the export, including skills. Changing that setup after export can
-require an explicit restart; import is not an automatic configuration migration.
-Checkpoints also restore which catalog was applied at that point; they do not
-undo changes to the collection itself.
+| Option | Value / default |
+|---|---|
+| client | Configured client or default credentials |
+| model | Provider model ID |
+| reasoning | ['effort' => 'low']; null omits parameter; supported fields model-dependent |
+| timeout / connect_timeout | Seconds |
+| max_output_tokens | Positive integer; null/omitted = provider limit |
+| max_callback_rounds | Positive integer, including correction rounds; null/omitted = unlimited |
+| compaction_threshold | Absolute token count, optional |
+| debug_log | false, true or LoggerInterface |
 
-### Resume a single response ID
-
-If the application stores only a trusted provider response ID, rebuild the
-same context configuration and set the cursor directly:
+### Automatic context compaction
 
 ```php
-use Phore\AiHarness\AiContext;
-use Phore\AiHarness\PromptType\DeveloperPrompt;
-
-$context = new AiContext(
-    prompts: [new DeveloperPrompt('You assist a source code editor.')],
-    options: ['model' => 'gpt-5-mini', 'timeout' => 30],
-);
-$context->text('Initialize the editor context.');
-$baseId = $context->getResponseId();
-
-// In another HTTP request, rebuild the same configuration first.
-$context = new AiContext(
-    prompts: [new DeveloperPrompt('You assist a source code editor.')],
-    options: ['model' => 'gpt-5-mini', 'timeout' => 30],
-);
-$context->resumeFromResponseId($baseId);
-$suggestion = $context->text('Complete this expression: const value =');
-$latestId = $context->getResponseId();
-$usage = get_last_ai_response()?->getUsage()->toArray();
-```
-
-Keep `$baseId` to fork independent suggestions; save `$latestId` to continue
-the conversation. Passing null starts a fresh root. Resuming from the ID
-clears checkpoints and queued source prompts, and does not validate the
-setup hash. The existing developer history is reused, so prepared developer
-rules and the skill catalog must match the resumed conversation. Use
-export/import for checkpoint persistence, setup validation and the applied
-catalog fingerprint; the rebuilt setup must still match the exported setup.
-Only use IDs authorized by your application for the current user/scope.
-Provider retention and context limits still apply; reusing an ID does not
-guarantee cached input. The usage export includes `cachedInputTokens` for the
-last provider response only, not all tool rounds. `get_ai_usage_stats()`
-reports process-wide totals.
-
-For a normal chatbot, return the latest response ID with each answer and send
-it back alongside the next user message. No conversation transcript needs to
-be stored or resent by the application. The provider retains the conversation
-within its retention and context limits. The ID is not an authorization token.
-The Harness leaves response storage at the OpenAI default (`store: true`),
-which normally retains responses for 30 days, subject to provider data
-retention settings. Storage is independent of prompt caching.
-
-See [example 16: Chat and Resume Conversation](examples/16-chat-resume-conversation.php)
-for two independent contexts connected by a simulated JSON roundtrip.
-Run `php examples/16-chat-resume-conversation.php` with configured credentials.
-An actual HTTP endpoint must authorize incoming IDs before resuming them.
-
-### Persistent developer rules and operation instructions
-
-Choose the prompt type by how long the instruction should apply:
-
-| Prompt type | OpenAI transport | Lifetime |
-| --- | --- | --- |
-| Prepared `DeveloperPrompt` | `input` message with `role: developer` | Added once at the root; retained through `previous_response_id`. |
-| `DeveloperPrompt` passed to a later operation | New developer message | Persistent rule update from that point onward. |
-| `AiInstruction` | Top-level `instructions` | Current operation, including every tool round. Prepared instances apply to every operation. |
-| `SystemPrompt` / `DefaultSystemPrompt` | Top-level `instructions` | Deprecated legacy behavior; still operation-scoped. |
-
-`DeveloperPrompt`: cacheable persistent rules/field definitions.
-`AiInstruction`: optional, compact trusted dynamic values (mode, policy,
-output parameters), max. 200–300 characters total/request recommended.
-Resent each tool round. Above 300: warn developer/user of latency and cost
-risks; ask whether intentional or prefer `DeveloperPrompt`. No enforced length limit.
-Tasks/project data: user/source prompts. Skills: load on demand:
-
-```php
-use Phore\AiHarness\AiContext;
-use Phore\AiHarness\PromptType\AiInstruction;
-use Phore\AiHarness\PromptType\DeveloperPrompt;
-
-$context = new AiContext(prompts: [
-    new DeveloperPrompt('You assist a source code editor. Explain changes concisely.'),
-]);
-$first = $context->text('Explain HTTP caching.');
-$second = $context->text([
-    new AiInstruction('Use exactly one sentence for this answer.'),
-    'Summarize that explanation.',
-]);
-// Developer rules remain in history; the one-sentence rule is operation-scoped.
-$third = $context->text('Explain the trade-offs in more detail.');
-```
-
-OpenAI retains developer messages in chained history, but does not carry
-top-level `instructions` forward. The harness therefore supplies operation
-instructions and tool definitions again on each relevant request. It does not
-copy tool results or loaded skills into developer messages. Without explicit
-application instructions, a new root receives `DefaultDeveloperPrompt` once.
-
-Keep the initial developer messages, tool definitions and their order stable.
-Output-format and reasoning-setting changes can also change the provider's
-prefix; the generic Harness does not translate them into model-specific
-`configuration_update` items. A cache hit is not guaranteed. In GPT-6.2 and later,
-top-level `instructions` are uncached even when repeated. Chaining reduces
-repeated HTTP payloads, not the model's context or all input-token charges.
-See OpenAI's [conversation state](https://developers.openai.com/api/docs/guides/conversation-state),
-[prefix guidance](https://developers.openai.com/api/docs/guides/keep-prefix-unchanged)
-and [prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching).
-
-**Migration:** Replace durable application `SystemPrompt` uses with
-`DeveloperPrompt`; use `AiInstruction` for temporary guidance. Start new
-conversations after this change. Exported context state now uses version 2;
-version 1 state must be restarted. Rebuild the same prepared configuration
-before `importState()`; the state does not contain the instruction text.
-
-### Final response text and tool return formats
-
-`AiResponse::getOutputText()` prefers assistant messages with
-`phase: final_answer`. Without an explicit final phase, it accepts legacy
-assistant messages without a phase. Commentary, reasoning and tool items are
-excluded. A non-empty structured `output` takes precedence over the convenience
-`output_text` field. The raw body and stream events remain unchanged for progress
-display and conversation handling; callers still check completion separately.
-This prevents progress text from being mixed into JSON or replacement text.
-
-String-valued callback results are returned as text, including Markdown or
-already encoded JSON; ordinary arrays and objects are JSON-encoded. Supported
-`MultiPrompt`, `AiImage` and `ImagePrompt` results retain their multimodal content
-format. Tool descriptions reflect these formats instead of promising JSON
-string literals for text. See the
-[context guide](docs/ai-context.md#best-practice-abgleich-und-grenzen) for the
-OpenAI guidance, Pi source comparison and production reports behind these choices.
-
-### Callbacks and `do()`
-
-`CallbackTool` is just another prepared tool on the context:
-
-```php
-use Phore\AiHarness\ToolType\CallbackTool;
-
-$context = new AiContext(prompts: [
-    new CallbackTool(
-        static fn (string $customerId): array => ['customerId' => $customerId, 'status' => 'active'],
-        name: 'load_customer',
-    ),
-]);
-
-$context->do('Load customer C-1001 and retain the relevant facts.', throw: true);
-$status = $context->text('What is the customer status?');
-```
-
-`do()` is useful when the work or tool side effect matters but no text result is
-needed yet. `RecoverableToolException` is the only callback failure returned to
-the model as retryable tool feedback; other exceptions abort the run.
-
-### Multimodal callback results
-
-Return a `MultiPrompt` from a callback to deliver multiple images, text or
-structured source data in one tool response. Each image carries its own
-`instructions` and optional `alias`; no separate text prompt is needed.
-
-```php
-use Phore\AiHarness\PromptType\ImagePrompt;
-use Phore\AiHarness\PromptType\MultiPrompt;
-use Phore\AiHarness\ToolType\CallbackTool;
-
-$tool = new CallbackTool(
-    static fn (): MultiPrompt => new MultiPrompt([
-        ImagePrompt::fromFile('desktop.png', instructions: 'Desktop viewport 1440 × 900. Inspect spacing.'),
-        ImagePrompt::fromFile('mobile.png', instructions: 'Mobile viewport 393 × 852. Inspect wrapping.'),
-    ]),
-    name: 'load_screenshots',
-);
-```
-
-Register the tool on an `AiContext` as above. Image instructions are
-application-provided guidance; text embedded in screenshots remains untrusted
-by default. The wrapper is a callback return value, not an ordinary input
-prompt. Use a non-empty list of prompt objects that convert to text, images or
-files (e.g. `TextPrompt`, `ImagePrompt`, `AiImage`, `StructPrompt` or `FilePrompt`).
-Audio output is not supported by the function tool API. Ordinary string, array
-and DTO returns retain their previous text/JSON behavior. A vision-capable model
-is required for images.
-
-See [example 05](examples/05-callback-tool.php) for a complete runnable
-comparison with two screenshot files:
-`php examples/05-callback-tool.php desktop.png mobile.png`.
-
-### Simple typed decisions
-
-```php
-$tag = $context->choice('Which tag fits best?', ['news', 'guide', 'review']);
-$tags = $context->choices(null, ['news', 'guide', 'review'], min: 1, max: 2);
-$ready = $context->yesNo('Is the draft ready?', allowNull: true);
-$ranking = $context->rank('Rank by relevance.', ['news', 'guide', 'review']);
-$score = $context->score('How well does the draft fit the audience?');
-```
-
-`prompt: null` uses the method's short default prompt. `allowNull: true` permits
-`null` when the current context is explicitly insufficient for a reliable
-decision.
-
-### Targeted text and file edits
-
-```php
-$generated = $context->text('Write a short introduction.');
-$edited = $context->text('Correct spelling only.', input: 'Welcome to our practce.');
-
-$summary = $context->file(
-    'Correct spelling in both files.',
-    ['/path/to/intro.md', '/path/to/contact.md'],
-);
-```
-
-Text and file edits use exact `search`/`replacement` operations against the
-original snapshot. A `null` search is a full rewrite and must be the only
-operation for that target. A failed file remains unchanged while other valid
-files in the batch may still be written; this is not a cross-file transaction.
-
-See [`examples/01-basic-functions.php`](examples/01-basic-functions.php) first,
-then [`examples/02-context.php`](examples/02-context.php). The complete context
-contract is documented in [`docs/ai-context.md`](docs/ai-context.md).
-
-### Edit multiple texts while chatting
-
-An `EditableTextPrompt` is a mutable input object. Add one or more to an
-`AiContext`; the context supplies one shared set of editing tools automatically.
-
-```php
-use Phore\AiHarness\AiContext;
-use Phore\AiHarness\PromptType\EditableTextPrompt;
-
-$intro = new EditableTextPrompt('Welcome to our practce.', alias: 'intro');
-$footer = new EditableTextPrompt('Contact us.', alias: 'footer');
-$context = new AiContext(prompts: [$intro, $footer]);
-
-$message = $context->text('Correct the spelling of intro and summarize.');
-echo $message;
-echo $intro->getContent(); // Expected: Welcome to our practice.
-echo $intro->getOriginalContent(); // Welcome to our practce.
-
-$message = $context->text('Make both texts friendlier.');
-echo $intro->getContent();
-echo $footer->getContent();
-```
-
-The model can apply exact replacements or a single full rewrite
-(`search: null`). Each target is addressed by its unique alias; no files are
-read or written. `hasChanges()`, `setContent()` and `reset()` allow
-application-managed change detection and undo. Keep the same objects for
-follow-up calls. For a running conversation, pass an additional editable input
-in the `text()` prompt array for that call. Persist text separately from the
-response ID or exported context state when resuming in a new PHP request.
-See [example 17](examples/17-text-edit-tool.php) and
-[context documentation](docs/ai-context.md#bearbeitbare-text-inputs-im-chat).
-
-## Preferred: prompts from files
-
-For reusable prompt files, prepare `PromptFile` directly on the context:
-
-```php
-use Phore\AiHarness\PromptType\PromptFile;
-
-$context = new \Phore\AiHarness\AiContext(prompts: [
-    new PromptFile(__DIR__ . '/prompts/review.prompt.md'),
-]);
-$result = $context->text('Run the review.');
-```
-
-`PromptFile` means the file defines the prompt. `FilePrompt` means the file is
-source material attached to a prompt. YAML frontmatter can compose ordered
-`extends`, `references` and `requires_aliases`; see
-[`examples/frontmatter-prompt/`](examples/frontmatter-prompt/) for the complete
-format and resolved Responses API content.
-## Reasoning options
-
-The common options shown in the quick start can be supplied as `AiContext`
-defaults or overridden for one call. Reasoning defaults to
-`['effort' => 'low']`. Set `reasoning => null` to omit the parameter for models
-that do not support it. Supported reasoning fields and effort values depend on
-the selected model.
-## Automatic context compaction
-
-Long conversations and tool loops accumulate context tokens. Native server-side
-compaction condenses older context when the configured token threshold is
-crossed, retaining useful conversation state for later turns. It can reduce
-future input cost and latency, but is not lossless or a hard token/cost limit.
-
-```php
-use Phore\AiHarness\AiContext;
 use Phore\AiHarness\PhoreAi;
 
-// Optional process-local default, typically set in the application bootstrap.
 PhoreAi::setDefaultCompactionThreshold(100_000);
-
 $context = new AiContext(options: ['compaction_threshold' => 150_000]);
 $result = $context->text('Review the project.');
 $result = $context->text('Continue the review.', options: ['compaction_threshold' => null]);
 ```
 
-Per-call settings override context settings, which override the global default.
-A positive integer is an absolute token threshold; explicit `null` disables
-compaction for that scope. The library default is disabled. Choose a threshold
-below the selected model's context limit, leaving room for new input and output.
-The OpenAI Responses API implements compaction; unsupported models or invalid
-provider thresholds produce provider errors rather than silent adjustments.
-See [context options](docs/ai-context.md#optionen-modelle-und-provider-kontext)
-and [OpenAI compaction](https://developers.openai.com/api/docs/guides/compaction).
+Precedence: per-call > context > global. Positive absolute token threshold;
+null disables for the selected scope. Library default: disabled. Native
+server-side compaction condenses history, not losslessly; choose below
+model context limit with input/output headroom. Unsupported model or invalid
+threshold causes provider error. Not a hard token/cost limit.
+[Context options](docs/ai-context.md#optionen-modelle-und-provider-kontext),
+[OpenAI compaction](https://developers.openai.com/api/docs/guides/compaction).
 
 ## Optional debug logging
 
-`debug_log` is one of the common options shown in the quick start. Set it on an
-`AiContext` to keep the setting for all operations:
-
 ```php
-$context = new \Phore\AiHarness\AiContext(options: ['debug_log' => true]);
+$context = new AiContext(options: ['debug_log' => true]);
 $result = $context->text('Explain the status.');
 ```
 
-`false` disables logging, `true` logs to STDERR, and a
-`Phore\AiHarness\Logging\LoggerInterface` instance receives structured events.
-Text and structured requests stream while logging is enabled; images remain
-non-streaming. Return values and STDOUT are unaffected.
+False: no logging/non-streaming default. True: STDERR.
+Custom LoggerInterface::log(LogEvent $event): void receives structured
+events. Invalid values (including null) fail before request.
+PhoreAi::withLogger() is immutable; null disables it.
 
-Only `RecoverableToolException` becomes retryable tool feedback. Other callback,
-binding, transport, authentication and serialization errors propagate. Set
-`max_callback_rounds` to bound callback rounds per invocation; by default they
-are unlimited. Remaining calls raise `CallbackRoundLimitException` when the
-configured limit is reached. Logs redact tool arguments and
-known credentials; results are represented by byte counts.
+With logger, text/structured requests and callback follow-ups stream; images
+do not. Return values/STDOUT unaffected. Console: model-prefixed lines,
+tool statuses/durations; warnings red unless NO_COLOR. Redacts tool arguments
+and known credential patterns before custom loggers, results as byte counts,
+no raw exception messages.
 
-Final `RunStatistics`: status, request/tool/error/retry counts,
-`tokens_in`, `tokens_out`, `tokens_total`, `tokens_cached` (reads),
-`tokens_uncached`, `tokens_cache_write`, `tokens_cache_write_30m`,
-`tokens_cache_write_12h`, monotonic total/API/tool durations. Input includes
-reads/writes; no double counting.
+Only RecoverableToolException is retryable, irrespective of logging mode.
+Round limit includes clarification/correction tools; exceeding it raises
+CallbackRoundLimitException. Task, transport, auth, local PHP and serialization
+errors are not retried. Follow-up instructions/tools/schemas stay intact.
+
+Final RunStatistics (also preparation/hydration errors):
+status, requests, tool_calls, errors, retries, tokens_in, tokens_out,
+tokens_total, tokens_cached (reads), tokens_uncached, tokens_cache_write,
+tokens_cache_write_30m, tokens_cache_write_12h, duration_total, duration_api,
+duration_tools. Durations in monotonic seconds; missing usage null/n/a.
+Input includes reads/writes; no double counting.
+
 ## Global usage and estimated cost
 
-All `OpenAiClient` instances automatically accumulate process-local usage,
-independently of debug logging, including facade/helper calls, callback follow-ups,
-streaming, images and `AiRequestSpooler`. No setup is required.
+All OpenAiClient instances accumulate usage automatically, independent of
+logging, including helper/facade calls, streaming, images, callback follow-ups
+and AiRequestSpooler.
 
 ```php
 phore_ai_text('First task');
 phore_ai_text('Second task', ['model' => 'gpt-5-nano']);
 
 $stats = get_ai_usage_stats();
-printf(
-    "%d requests, %d errors, %d input / %d output / %d total tokens; approx. %s USD\n",
-    $stats['requests'], $stats['errors'],
-    $stats['inputTokens'], $stats['outputTokens'], $stats['totalTokens'],
-    $stats['totalCostUsd'] === null ? 'unknown (partial usage/prices)' : number_format($stats['totalCostUsd'], 6),
-);
-printf("Cached input tokens: %d\n", $stats['cachedInputTokens']);
-print_r($stats['models']); // Same counters and cost fields, keyed by response model.
+print_r($stats); // Totals and models, keyed by response model.
 ```
 
-`requests` counts client request attempts (including setup failures), not facade
-runs or individual tools; every callback follow-up is another request.
-`errors` counts failed client attempts, HTTP failures, failed/incomplete/cancelled
-response statuses and stream callback aborts, once per request. Errors in local
-tools, hydration or spooler result callbacks after a successful API response
-are not API errors. `pendingRequests` reports attempts still in progress.
+| Field | Semantics |
+|---|---|
+| requests | Client attempts incl. setup failures; every tool follow-up is a request |
+| errors | Failed attempts, HTTP errors, failed/incomplete/cancelled responses, stream callback aborts; once/request |
+| pendingRequests | In-progress attempts |
+| inputTokens | uncachedInputTokens + cachedInputTokens + cacheWriteTokens |
+| cachedInputTokens | Billed cache reads |
+| cacheWrite30mTokens / cacheWrite12hTokens | Reported TTL subsets |
+| cacheHitRate | Total reads / total input; 0–1, null without input |
+| outputTokens | Includes reasoning |
+| missingUsageRequests | Requests without reported usage |
+| unpricedRequests | Missing/blank model names |
+| fallbackRequests | Unknown named models using fallback rates |
+| knownCostUsd | Priced subtotal incl. fallbacks |
+| totalCostUsd | Null if pending/missing usage or unknown prices prevent full estimate |
 
-Provider totals: `inputTokens = uncachedInputTokens + cachedInputTokens + cacheWriteTokens`.
-`cachedInputTokens`: billed reads. `cacheWrite30mTokens`/`cacheWrite12hTokens`:
-reported TTL subsets. `cacheHitRate` = summed reads / summed input (0–1,
-null without input), not the mean of request rates. `AiResponse::getUsage()`:
-same breakdown per response. Output includes reasoning. The response model takes precedence;
-the requested model is the fallback. Missing usage increments
-`missingUsageRequests`; only absent/blank model names remain `unpricedRequests`.
-Unknown named models receive a conservative fallback. `fallbackRequests` counts
-these requests; each model row includes `pricingSource` and
-`pricesPerMillionTokensUsd`. `knownCostUsd` includes fallback estimates.
-`knownCostUsd` always contains the priced subtotal. `totalCostUsd` is null
-when pending requests, missing usage or unknown prices prevent a complete estimate.
-Write rates replace regular input: 1.25× (30m/default for missing TTL),
-2.5× (12h). Older models: absent writes = 0. Estimates ≠ invoices; reconcile
-with provider billing.
-See [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching).
-Reading stats returns a detached snapshot and never clears the counters.
-State lasts for the PHP runtime (one request in typical PHP-FPM, whole execution
-in CLI/long-lived workers); separate processes are not combined.
+Local tool/hydration/spooler callback failures after successful API response
+are not API errors. `get_last_ai_response()?->getUsage()` reports only the
+last provider round, not the full operation. Response model takes precedence,
+requested model is fallback. Model rows include pricingSource and
+pricesPerMillionTokensUsd. Write rates replace regular input: 1.25× (30m or
+missing TTL), 2.5× (12h); absent writes = 0 when input is reported.
+Snapshot reads do not clear counters; process-local PHP runtime only
+(PHP-FPM request, CLI or long-lived worker). Rollback/clone do not reset usage.
+No network price lookup or automatic console output.
 
 `Phore\AiHarness\Usage\CostEstimator` uses a price snapshot checked on 2026-11-25;
 Prices for the current GPT-6 family were rechecked on 2026-12-01.
@@ -830,25 +695,15 @@ image/audio generation charges, storage, taxes, service tiers and long-context
 surcharges beyond the conservative rates above are excluded. No network pricing lookup or automatic console output
 takes place. Only counters are retained, not prompts or response history.
 
-
 ## Bind a context to a domain object
 
-`AiContextTrait` exposes the high-level `AiContext` operations with an
-`ai_` prefix directly on a domain object. Bind a prepared context once with
-`ai_set_context()`, prepare one through `ai_prepare()`, or let the first
-operation lazily create an empty context.
-
-See `examples/09-context-trait.php` for a complete example. The trait also
-forwards checkpoints, state export/import and the provider response ID, so all
-operations on the object keep one shared conversation cursor.
-
+AiContextTrait exposes the high-level API with an ai_ prefix. Bind once
+with ai_set_context(), prepare via ai_prepare(), or let the first call
+create a context lazily. Cannot replace a bound context. Checkpoints, state,
+response ID and content queries share that cursor.
+[Example 09](examples/09-context-trait.php).
 
 ## AI content objects
-
-`AiDocument` is the highest-level abstraction for AI-processable content.
-Application code should normally work with `AiDocument` and use
-`AiDocumentFactory` as the preferred creation entry point for files and raw
-attachments:
 
 ```php
 use Phore\AiHarness\Content\AiDocumentFactory;
@@ -860,46 +715,28 @@ $document = $factory->fromFile(
     id: 'cv',
     aliases: ['resume', 'application document'],
 );
-
 $isCv = $document->ai_yes_no('Is cv a CV?');
 $text = $document->extractText();
 ```
 
-The factory resolves supported MIME types from `ContentType`, selects
-specialized `AiText`, `AiMarkdown`, `AiFrontMatter`, `AiImage` and
-`AiAudio` documents where appropriate, and allows project-specific document
-types through `register()`. Markdown with conventional YAML front matter is
-recognized automatically; an optional `headerSchema` accepts either a
-`ClassSchema` or a PHP class name. Class names are parsed through `phore/schema`,
-including property descriptions, and the resulting schema is used both for AI
-guidance and validation.
+Use AiDocument as the base abstraction; select AiText, AiMarkdown,
+AiFrontMatter, AiCode, AiImage, AiAudio or AiVideo only for specialized APIs.
+Factory fromFile resolves extensions; fromRaw accepts bytes plus type/MIME
+or known filename. Explicit type wins. register() adds/overrides type
+mappings. Markdown YAML frontmatter is detected automatically;
+headerSchema accepts ClassSchema or PHP class name for guidance/validation.
 
-Each content object also has a unique immutable ID, optional non-unique
-aliases and optional document-specific instructions. If no ID is supplied, the
-harness generates one and `getId()` returns it. IDs and aliases are included as
-trusted metadata, so later prompts can refer to content by names such as
-`cv`, `resume` or an automatically generated ID.
+Immutable unique ID (generated if omitted; explicit IDs unique per context),
+nonunique aliases and optional instructions. IDs/aliases are trusted metadata.
+Content remains data, not developer or operation instructions.
 
-Use `$context->getContentById()` for exact lookup without an AI call and
-`$context->queryContent()` for natural-language selection. Queries return an
-`AiContentResultSet` with `all()`, `first()`, `getById()`, `query()`,
-`getContext()` and `withContext()`. Chained queries refine only the previous
-subset; `withContext()` starts that subset on a fresh or supplied conversation
-branch. Objects using `AiContextTrait` expose the same operations as
-`ai_get_content_by_id()` and `ai_query_content()`.
+getContentById(): exact lookup without AI. queryContent(): AI selects
+registered IDs; result set supports iteration, all(), first(), getById(),
+query() (refines subset), getContext(), withContext(). withContext() clones
+a supplied conversation branch and attaches content at the next request;
+null creates a fresh context. AiImage::resizedToFit() uses GD when needed.
 
-See `examples/12-content-query.php` for the complete file → ID/alias → query →
-result-set → new-context flow.
-
-All document objects are immutable. `withContext($context)` returns a copy on
-a cloned conversation branch and can also attach content to an already started
-context for its next request. `withContext(null)` deliberately detaches the
-document into a fresh context.
-
-Content always remains data. Use `DeveloperPrompt` for durable application
-rules and `AiInstruction` for operation-scoped guidance; deprecated
-`SystemPrompt` retains its previous operation-scoped behavior.
-`AiImage::resizedToFit()` uses optional GD only when a resize is needed.
-
-See `examples/10-ai-content.php`, `examples/11-front-matter.php`,
-`examples/12-content-query.php` and `docs/ai-content.md`.
+[Content API](docs/ai-content.md),
+[factory](examples/10-ai-content.php),
+[frontmatter](examples/11-front-matter.php),
+[content queries](examples/12-content-query.php).

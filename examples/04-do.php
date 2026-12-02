@@ -23,8 +23,7 @@ $context = new AiContext(prompts: [
     ),
 ]);
 
-// do() prepares conversation state and can execute tools without returning a
-// user-facing text result.
+// Execute tools and retain state without a text result.
 $context->do(
     'Lade den Fall CASE-42 und bereite eine belastbare interne Auswertung für Folgefragen vor.',
     throw: true,

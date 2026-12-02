@@ -1,6 +1,6 @@
 # Frontmatter prompt files
 
-`PromptFile` is the preferred way to load reusable prompts from files. `PromptFile` means that the file defines the prompt itself; `FilePrompt` means that the file itself is attached to a prompt as source material. Frontmatter is the current file format, not the public concept represented by the class name.
+`PromptFile` defines a reusable prompt; `FilePrompt` attaches a source file.
 
 ## Usage
 
@@ -11,7 +11,7 @@ $prompt = new PromptFile(__DIR__ . '/prompts/review.prompt.md');
 $result = phore_ai_text($prompt);
 ```
 
-The Markdown body is the prompt text. YAML frontmatter can define `description`, `extends`, `references`, and `requires_aliases`.
+Markdown body = prompt text. YAML frontmatter:
 
 ```markdown
 ---
@@ -26,57 +26,48 @@ requires_aliases:
 Review the supplied change and report only actionable findings.
 ```
 
-`extends` and `references` accept either a path string, one mapping, or an ordered list. Mapping entries support:
+| Key | Purpose |
+|---|---|
+| description | Metadata only at top level |
+| extends | Inherit prompt bodies |
+| references | Attach source files as FilePrompt |
+| requires_aliases | Require aliases before sending the request |
 
-- `path`: required file path.
-- `alias`: optional alias for the included prompt body or referenced file.
-- `description`: optional handling instructions for that included prompt body or referenced file.
+`extends` and `references` accept a path string, mapping or ordered list.
+Mappings: `path` (required), `alias`, `description` (handling instructions).
+References are untrusted by default; `allow_instructions: true` explicitly
+permits instructions from that reference. Unknown keys fail validation.
 
-Every relative `path` is resolved against the directory of the file that declares it. This rule is recursive for both `extends` and `references`: if `review.prompt.md` extends `php.prompt.md`, paths inside `php.prompt.md` are resolved relative to `php.prompt.md`, and paths inside a prompt extended by `php.prompt.md` are resolved relative to that file. This makes complete prompt modules portable between directories.
+Relative paths resolve against the declaring file at each inheritance level:
 
-The example deliberately demonstrates this:
-
-- `prompts/review.prompt.md` extends `php.prompt.md` relative to `prompts/`.
-- `prompts/php.prompt.md` extends `shared/base.prompt.md` relative to `prompts/`.
-- `prompts/shared/base.prompt.md` references `../../references/project-rules.md` relative to `prompts/shared/`.
-
-`description` at the top level is descriptive metadata only. A `description` attached to an `extends` or `references` entry is passed to the resulting prompt segment as its handling instructions. Unknown frontmatter keys and unknown keys inside `extends`/`references` entries are rejected.
+- `prompts/review.prompt.md` → `php.prompt.md`
+- `prompts/php.prompt.md` → `shared/base.prompt.md`
+- `prompts/shared/base.prompt.md` → `../../references/project-rules.md`
 
 ## Resolution order
 
-For `review.prompt.md` the effective prompt order is parent-first and child-last. Resolution is recursive and `extends` entries are processed left to right. The same canonical prompt file is emitted only once at its first resolved position.
-
-A short generated preamble is prepended so the model can see the effective composition:
+Resolve parents recursively, left to right, then the child. Emit each
+canonical prompt file once at its first resolved position.
+Generated preamble:
 
 ```text
 Main prompt: review.prompt.md
 Prompt inheritance: base.prompt.md -> php.prompt.md -> review.prompt.md
 ```
 
-The main prompt therefore remains the most specific instruction layer.
-
-See [`resolved-agent-input.md`](resolved-agent-input.md) for the ordered `input_text` and `input_file` sections produced by this example, including the exact metadata formatting used for aliased references.
-
-## References
-
-`references` are additional source files, not inherited prompt bodies. They are emitted as normal `FilePrompt` segments. References declared by inherited prompts remain available further down the inheritance chain.
-
-An alias declared on a reference is part of the fully resolved alias space and can satisfy `requires_aliases` in any later derived prompt.
+The main prompt is the most specific layer. References remain available in
+derived prompts. [Resolved input](resolved-agent-input.md) shows the ordered
+input_text/input_file segments and alias metadata.
 
 ## Required aliases
 
-`requires_aliases` is a string or ordered list of aliases that must exist in the complete request before it is sent.
+`requires_aliases`: string or ordered list; inherited requirements remain
+active. Validate against all aliases in the resolved request:
 
-Aliases can come from:
+- External TextPrompt, FilePrompt, ImagePrompt, AudioPrompt, StructPrompt.
+- Aliased extends/references, including inherited layers.
 
-- externally supplied `TextPrompt`, `FilePrompt`, `ImagePrompt`, `AudioPrompt`, or `StructPrompt` instances;
-- aliased `extends` entries;
-- aliased `references` entries;
-- inherited prompt layers and their references.
-
-Requirements declared by inherited prompts are retained as well. This lets any layer safely depend on context introduced earlier in the inheritance tree or supplied externally.
-
-Example with an external alias:
+External alias example:
 
 ```php
 use Phore\AiHarness\PromptType\PromptFile;
@@ -88,19 +79,13 @@ $result = phore_ai_text([
 ]);
 ```
 
-If a resolved prompt contains `requires_aliases: customerContext`, the request fails before it is sent when that alias is missing.
+If a prompt requires customerContext, omitting that input fails before send.
 
 ## Errors
 
-Loading or conversion fails immediately when:
-
-- the main prompt file does not exist or cannot be read;
-- an `extends` target does not exist or cannot be read;
-- a `references` target does not exist or cannot be read;
-- YAML frontmatter is invalid;
-- a referenced prompt has no valid frontmatter block;
-- an inheritance cycle is detected;
-- a frontmatter field or include entry has an invalid type;
-- a required alias is missing from the fully resolved request.
-
-A cycle such as `a.prompt.md -> b.prompt.md -> a.prompt.md` includes the involved files in the error. Missing-file errors include both the missing path and the prompt file that declared it.
+- Missing/unreadable prompt, extends target or reference; error names missing
+  path and declaring prompt.
+- Invalid YAML, missing valid frontmatter in an inherited prompt, unknown
+  keys or invalid field/include types.
+- Inheritance cycle; error includes involved files.
+- Required alias missing from resolved request.

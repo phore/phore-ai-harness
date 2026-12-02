@@ -10,8 +10,7 @@ use Phore\AiHarness\ToolType\CallbackTool;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
-// Optional: php examples/05-callback-tool.php desktop.png mobile.png
-// Supply screenshots captured at the indicated viewport sizes.
+// Optional variant: pass desktop.png and mobile.png at the specified viewport sizes.
 if (isset($argv[1], $argv[2])) {
     $desktopPath = $argv[1];
     $mobilePath = $argv[2];
@@ -54,8 +53,7 @@ function create_discount_code(string $customerId, int $percent): array
     ];
 }
 
-// CallbackTool is a normal prepared tool on AiContext. Its PHP signature and
-// PHPDoc are converted to the OpenAI function schema through phore/schema.
+// Function schema from PHP signature/PHPDoc (phore/schema).
 $context = new AiContext(prompts: [
     new CallbackTool(
         'create_discount_code',

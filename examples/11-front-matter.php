@@ -20,18 +20,17 @@ $document = AiFrontMatter::fromFile(
     aliases: ['Seite', 'Release-Artikel'],
 );
 
-// The class name is parsed by phore/schema, including the field descriptions.
-// The ID and aliases are also available as references in prompts.
+// phore/schema reads class fields and descriptions; prompts can use ID/aliases.
 
 $document->ai_text('Summarize Seite in one sentence.');
 
-// Header-only changes keep the Markdown body untouched and validate the result.
+// Validate header; retain body.
 $published = $document->headerEdit('Set status to published.');
 
-// Body-only changes keep the structured header untouched.
+// Retain header.
 $expanded = $document->bodyEdit('Expand the introduction to two paragraphs.');
 
-// edit() may intentionally change both areas in one operation.
+// Edit header and body together.
 $renamed = $document->edit('Rename the article to "Release Notes" and update the H1.');
 
 var_dump($published->header, $expanded->body->rawData, $renamed->rawData);

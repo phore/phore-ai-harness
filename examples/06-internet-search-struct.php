@@ -86,7 +86,7 @@ class T_Addresses
 
 $prompt = "suche bei google und find all arztpraxen in essen, germany, die aktuell nach mfa suchen. Frage nicht. mach einfach.";
 
-// Liste mit praxisnamen, die bereit gefunden wurden, um doppelte Ergebnisse zu vermeiden
+// Bereits gefundene Praxen: Duplikate über mehrere Calls vermeiden.
 $alreadyFound = [];
 
  do {

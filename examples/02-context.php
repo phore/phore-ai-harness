@@ -8,10 +8,9 @@ use Phore\AiHarness\ToolType\WebAccessTool;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
-// Both variants below represent the same three-step workflow. The file path is
-// intentionally illustrative; replace it with the real input file.
+// Replace the illustrative file path.
 
-// Variant A: consecutive helper calls share state through the same name.
+// A: shared state via exact ai_context name.
 phore_ai_do([
     'Prüfe die Aussagen der Datei mit aktuellen Quellen im Web.',
     FilePrompt::fromFile('/path/to/File.pdf'),
@@ -28,10 +27,9 @@ $summary = phore_ai_text(
     ['ai_context' => 'article-review'],
 );
 
-// The string must match exactly on every helper call. A typo or renamed value
-// selects another context, so repeated workflows are clearer as one object.
+// A different name selects a new context.
 
-// Variant B: the same workflow with an explicit context object.
+// B: same workflow with AiContext (preferred).
 $context = new AiContext(prompts: [
     FilePrompt::fromFile('/path/to/File.pdf'),
     new WebAccessTool(),
@@ -43,13 +41,11 @@ $context->setCheckpoint('verified');
 $correct = $context->yesNo('Stimmen die zentralen Aussagen des zuvor geprüften Artikels?');
 $summary = $context->text('Fasse notwendige Korrekturen kurz zusammen.');
 
-// rollback() only restores the conversation cursor; it does not undo tool side
-// effects, file changes or incurred cost.
+// Rollback restores the cursor, not file/tool side effects or cost.
 $context->rollback('verified');
 $alternative = $context->text('Nenne nur die drei wichtigsten Korrekturen.');
 
-// A chat can persist the provider cursor between requests. Rebuild the same
-// prompts/tools before importing the state on the next request.
+// Next HTTP request: rebuild identical prompts/tools before import.
 $state = $context->exportState();
 
 $resumed = new AiContext(prompts: [

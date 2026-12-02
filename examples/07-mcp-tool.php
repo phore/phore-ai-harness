@@ -7,9 +7,7 @@ require_once __DIR__ . '/../vendor/autoload.php';
 use Phore\AiHarness\Client\AiRequest;
 use Phore\AiHarness\ToolType\McpTool;
 
-// McpTool beschreibt einen Remote-MCP-Server oder OpenAI-Connector für die
-// OpenAI Responses API. Dieses Beispiel baut den Request nur auf und sendet ihn
-// nicht ab, damit es ohne API-Key und ohne erreichbaren MCP-Server ausführbar ist.
+// Request-Aufbau ohne API-Call; kein Key oder erreichbarer MCP-Server nötig.
 $mcpTool = new McpTool(
     server_label: 'mock',
     server_url: 'https://mock.iterate.com/no-auth',
@@ -25,7 +23,7 @@ $request = (new AiRequest(
 
 print_r($request->toArray());
 
-// Remote-MCP-Server mit Authentifizierung:
+// Remote-MCP mit Authentifizierung:
 $authenticatedMcpTool = new McpTool(
     server_label: 'docs',
     server_url: 'https://example.test/mcp',
@@ -34,7 +32,7 @@ $authenticatedMcpTool = new McpTool(
     allowed_tools: ['search', 'fetch'],
 );
 
-// OpenAI-Connector statt Remote-Server-URL:
+// Alternative: OpenAI-Connector.
 $connectorTool = new McpTool(
     server_label: 'google_drive',
     connector_id: 'connector_googledrive',

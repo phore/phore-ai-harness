@@ -11,7 +11,7 @@ use Phore\AiHarness\PromptType\StructPrompt;
 
 require_once dirname(__DIR__) . '/vendor/autoload.php';
 
-// Application rules enter developer history once; project settings remain data.
+// Persistent developer rules; project settings remain data.
 $context = new AiContext(prompts: [
     new DeveloperPrompt('Maintain the application code and documentation. Follow the project settings.'),
     new StructPrompt([
@@ -61,7 +61,7 @@ $context->do(
     throw: true,
 );
 
-// Export the actual mutations independently of the AI's textual response.
+// Actual mutations, independent of AI response.
 $changes = $fileSystem->getChangeSet();
 echo json_encode($changes, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR) . PHP_EOL;
 // Example: [{"path":"docs/adapter.md","status":"modified","oldPath":null,

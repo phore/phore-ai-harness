@@ -7,33 +7,33 @@ use Phore\AiHarness\PromptType\EditableTextPrompt;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
-// 1. Prepare two editable inputs for a conversation.
+// 1. Chat with editable inputs.
 $intro = new EditableTextPrompt('Welcome to our practce.', alias: 'intro', type: 'markdown');
 $footer = new EditableTextPrompt('Contact us for more information.', alias: 'footer');
 
 $context = new AiContext(prompts: [$intro, $footer]);
 
-// The context provides shared editing tools automatically. text() returns the chat reply.
+// Shared editing tools registered automatically; text() returns the reply.
 $message = $context->text('Correct the spelling in intro and summarize the change.');
 echo $message . PHP_EOL;
 echo $intro->getContent() . PHP_EOL; // Expected: Welcome to our practice.
 echo $intro->getOriginalContent() . PHP_EOL; // Welcome to our practce.
 echo $footer->getContent() . PHP_EOL; // Unchanged.
 
-// The same objects receive subsequent replacements or complete rewrites.
+// Reuse objects for replacements or full rewrites.
 $message = $context->text('Rewrite intro as a friendly greeting and shorten footer. Explain both changes.');
 echo $message . PHP_EOL;
 echo $intro->getContent() . PHP_EOL;
 echo $footer->getContent() . PHP_EOL;
 $responseId = $context->getResponseId();
 
-// Keep the objects for change detection and application-managed undo.
+// Application-managed undo.
 if ($intro->hasChanges()) {
     $intro->reset(); // Restore original; no AI call.
 }
 echo $intro->getContent() . PHP_EOL;
 
-// A running context can also edit a new input for a single request.
+// Add an input for this request only.
 $headline = new EditableTextPrompt('Our practice', alias: 'headline');
 $message = $context->text([
     'Make headline more inviting and summarize the change.',
@@ -42,7 +42,7 @@ $message = $context->text([
 echo $message . PHP_EOL;
 echo $headline->getContent() . PHP_EOL;
 
-// 2. Independent one-shot edit with a separate conversational reply.
+// 2. One-shot edit + reply.
 $draft = new EditableTextPrompt('Welcome to our practce.', alias: 'draft');
 $message = phore_ai_text([
     'Correct the spelling in draft and explain what changed.',
@@ -52,7 +52,7 @@ echo $message . PHP_EOL;
 echo $draft->getContent() . PHP_EOL; // Expected: Welcome to our practice.
 echo $draft->getOriginalContent() . PHP_EOL; // Welcome to our practce.
 
-// 3. Edit without a conversational reply. do() returns a success flag.
+// 3. Edit + bool, no chat reply.
 $ok = phore_ai_do([
     'Rewrite draft as a short, friendly greeting.',
     $draft,
@@ -60,9 +60,8 @@ $ok = phore_ai_do([
 var_dump($ok);
 echo $draft->getContent() . PHP_EOL;
 
-// 4. Edit multiple texts in one task and return a typed report instead of the
-// full text. An unavailable fact leaves one target pending, without blocking
-// independent edits. The report describes the work; the input objects hold it.
+// 4. Multiple edits + DTO report; missing facts block only affected targets.
+// Input objects hold edits; DTO describes completion.
 class PendingTextEdit
 {
     public string $alias;

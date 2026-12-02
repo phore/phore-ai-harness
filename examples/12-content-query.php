@@ -21,7 +21,7 @@ $packageFront = $factory->fromFile(
     instructions: 'Use this image to assess visible transport damage.',
 );
 
-// No explicit ID: the harness creates one automatically.
+// ID generated if omitted.
 $packageSide = $factory->fromFile(
     '/path/to/package-side.jpg',
     aliases: ['Paketfoto Seite', 'photo'],
@@ -30,7 +30,7 @@ $generatedSideId = $packageSide->getId();
 
 $context = new AiContext(prompts: [$invoice, $packageFront, $packageSide]);
 
-// IDs and aliases can be referenced directly in normal prompts.
+// Reference IDs and aliases in prompts.
 $comparison = $context->text(
     'Compare Liste 123 with Paketfoto vorne and summarize relevant differences.',
 );
@@ -39,11 +39,11 @@ $sideDescription = $context->text(
     'Describe the image with ID ' . $generatedSideId . '.',
 );
 
-// Exact lookup never calls the model.
+// Exact lookup: no AI call.
 $known = $context->getContentById('package-front');
 $generated = $context->getContentById($generatedSideId);
 
-// Natural-language selection returns the original AiContent objects.
+// AI selects registered content objects.
 $damageImages = $context->queryContent(
     'Which images show visible damage to the package?',
 );
@@ -63,16 +63,16 @@ $all = $damageImages->all();
 $first = $damageImages->first();
 $front = $damageImages->getById('package-front');
 
-// A chained query sees only the previous result set.
+// Restrict query to the previous result set.
 $closeUps = $damageImages->query('Which of these images are close-up views?');
 
-// Start a fresh conversation containing only the selected images.
+// Fresh conversation with selected images.
 $freshSubset = $damageImages->withContext();
 $summary = $freshSubset->getContext()->text(
     'Summarize the visible damage shown by these selected images.',
 );
 
-// Or attach the same subset to an existing conversation branch.
+// Alternative: attach subset to existing branch.
 $existingContext = new AiContext();
 $continued = $damageImages->withContext($existingContext);
 $followUp = $continued->getContext()->text(

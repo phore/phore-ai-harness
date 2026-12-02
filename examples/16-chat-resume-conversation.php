@@ -7,7 +7,7 @@ use Phore\AiHarness\PromptType\DeveloperPrompt;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
-// First request: start a new chat and return the answer and ID as JSON.
+// First request: return answer + response ID.
 $context = new AiContext(prompts: [
     new DeveloperPrompt('You are a concise conversational assistant.'),
 ]);
@@ -17,16 +17,15 @@ $responseJson = json_encode([
 ], JSON_THROW_ON_ERROR);
 echo $responseJson . PHP_EOL;
 
-// Simulated frontend: send only the next message and the received ID.
+// Frontend: next message + received ID.
 $response = json_decode($responseJson, true, flags: JSON_THROW_ON_ERROR);
 $requestJson = json_encode([
     'message' => 'What is my name?',
     'responseId' => $response['responseId'],
 ], JSON_THROW_ON_ERROR);
 
-// Next request: rebuild the same configuration; authorize the ID in a real API.
-// Raw-ID resume reuses developer history without validating the setup.
-// For a changing skill catalog or saved checkpoints, use exportState()/importState().
+// Next request: rebuild setup; authorize incoming ID in production.
+// Raw-ID resume skips setup validation. Use export/import for checkpoints/catalog changes.
 $request = json_decode($requestJson, true, flags: JSON_THROW_ON_ERROR);
 $context = new AiContext(prompts: [
     new DeveloperPrompt('You are a concise conversational assistant.'),
@@ -34,6 +33,6 @@ $context = new AiContext(prompts: [
 $context->resumeFromResponseId($request['responseId']);
 
 echo json_encode([
-    'text' => $context->text($request['message']), // The answer remembers Alex.
-    'responseId' => $context->getResponseId(), // Send this ID back for the next turn.
+    'text' => $context->text($request['message']), // Expected: Alex.
+    'responseId' => $context->getResponseId(), // Next turn's ID.
 ], JSON_THROW_ON_ERROR) . PHP_EOL;

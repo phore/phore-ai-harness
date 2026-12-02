@@ -6,7 +6,7 @@ use Phore\AiHarness\Content\AiText;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
-// Preferred entry point: load the real file and let the factory select the subtype.
+// Factory selects the document subtype.
 $factory = new AiDocumentFactory();
 $document = $factory->fromFile(
     '/path/to/lebenslauf.pdf',
@@ -28,14 +28,14 @@ $context = new \Phore\AiHarness\AiContext(prompts: [$document, $coverLetter]);
 $matching = $context->queryContent('Which content is part of the applicant CV?');
 $selected = $matching->all();
 
-// Plain text is still an AiDocument and can be edited immutably.
+// Edits return a new document.
 $text = AiText::fromFile('/path/to/draft.txt');
 $editedText = $text->edit('Make this more precise.');
 
-// withContext(null) deliberately detaches content from its previous conversation.
+// Detach from the previous conversation.
 $detached = $editedText->withContext();
 
-// Applications may register their own AiDocument subtype.
+// Custom document subtype.
 final readonly class CustomNote extends AiDocument
 {
     public function __construct(
