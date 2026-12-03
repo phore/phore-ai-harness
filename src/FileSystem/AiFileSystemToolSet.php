@@ -26,21 +26,25 @@ final class AiFileSystemToolSet implements AiToolSet
                 [$this, 'listFileSystems'],
                 'filesystem_list_systems',
                 'List AI filesystems with IDs, descriptions, root status and explicit files.',
+                readOnly: true,
             ),
             new CallbackTool(
                 [$this, 'listFiles'],
                 'filesystem_list',
                 'List files or directories in one AI filesystem with bounded pagination. To list the filesystem root, omit path or pass an empty string. Do not use "." as the path.',
+                readOnly: true,
             ),
             new CallbackTool(
                 [$this, 'grep'],
                 'filesystem_grep',
                 'Search literal text with bounded, match-centered UTF-8 excerpts. Use before=0 and after=0 unless context is needed; glob="" means all allowed files, "*.md" narrows to Markdown. Limits apply to matching lines, displayed line bytes and total JSON bytes. Follow nextOffset; inspect excerptTruncated and scanComplete.',
+                readOnly: true,
             ),
             new CallbackTool(
                 [$this, 'readFile'],
                 'filesystem_read',
                 'Read a UTF-8 line window within the host output-byte budget. Start with startByte=0; follow nextStartLine and nextStartByte when hasMore is true. startByte is a zero-based byte position inside startLine, never an original-file offset. Only content is file text; check contentHash when continuing.',
+                readOnly: true,
             ),
             new CallbackTool(
                 [$this, 'editFile'],
@@ -69,6 +73,7 @@ final class AiFileSystemToolSet implements AiToolSet
                 [$this, 'history'],
                 'filesystem_history',
                 'List saved revisions for one file from the default memory or injected store.',
+                readOnly: true,
             ),
             new CallbackTool(
                 [$this, 'restore'],

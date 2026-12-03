@@ -10,7 +10,7 @@ use Phore\AiHarness\Task\TaskCompletionException;
 use Phore\AiHarness\ToolType\ToolType;
 
 /**
- * Execute a tool-based task until the model explicitly calls finish_task.
+ * Execute a tool-based task until the model returns a valid structured result.
  *
  * The result reports completed, partial or blocked work. Use ai_context to
  * retain the conversation for later operations. Provider and tool errors

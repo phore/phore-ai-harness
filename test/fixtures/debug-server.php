@@ -18,13 +18,18 @@ $toolScenario = in_array($scenario, ['retry', 'limit', 'business', 'task', 'inte
 // Finite fixture: even a broken round limit cannot hang the test suite.
 if (str_starts_with($scenario, 'finish-')) {
     $limit = match ($scenario) {
-        'finish-complete' => 4,
-        'finish-missing' => 3,
+        'finish-complete', 'finish-missing' => 3,
         'finish-repeat' => 7,
-        default => 1,
+        'finish-batch-read', 'finish-invalid' => 1,
+        'finish-batch-mixed' => 2,
+        default => 0,
     };
-    if ($round > $limit || ($request['parallel_tool_calls'] ?? null) !== false
-        || !in_array('finish_task', array_column($request['tools'] ?? [], 'name'), true)) {
+    $parallel = $scenario === 'finish-batch-read'
+        || ($scenario === 'finish-batch-mixed' && $round === 0);
+    if ($round > $limit || ($request['parallel_tool_calls'] ?? null) !== $parallel
+        || ($request['text']['format']['name'] ?? null) !== 'TaskResultType'
+        || ($request['text']['format']['strict'] ?? null) !== true
+        || in_array('finish_task', array_column($request['tools'] ?? [], 'name'), true)) {
         http_response_code(400);
         echo '{"error":{"message":"Unexpected task request"}}';
         return;
@@ -32,39 +37,65 @@ if (str_starts_with($scenario, 'finish-')) {
     $finishRound = match ($scenario) {
         'finish-complete' => 3,
         'finish-missing', 'finish-repeat' => -2,
+        'finish-batch-read', 'finish-invalid' => 1,
+        'finish-batch-mixed' => 2,
         default => 0,
     };
     $phase = 'commentary';
     $text = 'Work in progress ' . $round;
+    if ($scenario === 'finish-batch-read' && $round === 1) {
+        $input = $request['input'] ?? [];
+        if (array_column($input, 'call_id') !== ['read_1', 'read_2']
+            || array_column($input, 'type') !== ['function_call_output', 'function_call_output']
+            || array_column($input, 'output') !== ['1', '2']) {
+            http_response_code(400);
+            echo '{"error":{"message":"Read batch outputs missing"}}';
+            return;
+        }
+    }
+    if ($scenario === 'finish-batch-mixed' && $round === 1) {
+        $input = $request['input'] ?? [];
+        if (array_column($input, 'call_id') !== ['read_1', 'write_2']
+            || array_column($input, 'type') !== ['function_call_output', 'function_call_output']
+            || array_map(static fn (array $item): mixed => json_decode($item['output'], true)['ok'] ?? null, $input) !== [false, false]) {
+            http_response_code(400);
+            echo '{"error":{"message":"Mixed batch must be rejected before executing callbacks"}}';
+            return;
+        }
+    }
+    if ($scenario === 'finish-batch-mixed' && $round === 2) {
+        if (($request['input'][0]['call_id'] ?? null) !== 'write_retry'
+            || ($request['input'][0]['output'] ?? null) !== '2') {
+            http_response_code(400);
+            echo '{"error":{"message":"Single-call retry result missing"}}';
+            return;
+        }
+    }
     if ($round === $finishRound) {
         $status = match ($scenario) {
             'finish-partial' => 'partial',
             'finish-blocked' => 'blocked',
             default => 'completed',
         };
+        $text = json_encode([
+            'status' => $status, 'summary' => 'Task report',
+            'blockers' => $status === 'completed' ? [] : ['Missing input'],
+        ], JSON_THROW_ON_ERROR);
+        $phase = 'final_answer';
+    } elseif ($scenario === 'finish-invalid' && $round === 0) {
+        $text = '{"status":"completed","summary":"Invalid","blockers":["Missing input"]}';
+        $phase = 'final_answer';
+    } elseif (in_array($scenario, ['finish-batch-read', 'finish-batch-mixed'], true) && $round === 0) {
+        $output[] = ['type' => 'function_call', 'name' => 'sample', 'call_id' => 'read_1', 'arguments' => '{"value":1}'];
+        $mixed = $scenario === 'finish-batch-mixed';
         $output[] = [
-            'type' => 'function_call', 'name' => 'finish_task', 'call_id' => 'finish_' . $round,
-            'arguments' => json_encode([
-                'status' => $status, 'summary' => 'Task report',
-                'blockers' => $status === 'completed' ? [] : ['Missing input'],
-            ], JSON_THROW_ON_ERROR),
+            'type' => 'function_call', 'name' => $mixed ? 'mutate' : 'sample',
+            'call_id' => $mixed ? 'write_2' : 'read_2', 'arguments' => '{"value":2}',
         ];
         $text = '';
-    } elseif ($finishRound >= 0 && $round === $finishRound + 1) {
-        if (($request['tool_choice'] ?? null) !== 'none'
-            || ($request['input'][0]['type'] ?? null) !== 'function_call_output'
-            || ($request['input'][0]['call_id'] ?? null) !== 'finish_' . $finishRound) {
-            http_response_code(400);
-            echo '{"error":{"message":"finish_task acknowledgement missing"}}';
-            return;
-        }
-        if ($scenario === 'finish-after-ack') {
-            $output[] = ['type' => 'function_call', 'name' => 'sample', 'call_id' => 'unexpected', 'arguments' => '{"value":1}'];
-            $text = '';
-        } else {
-            $text = 'Acknowledged';
-            $phase = 'final_answer';
-        }
+    } elseif ($scenario === 'finish-batch-mixed' && $round === 1) {
+        $output[] = ['type' => 'function_call', 'name' => 'mutate', 'call_id' => 'write_retry', 'arguments' => '{"value":2}'];
+        $text = '';
     } elseif (($scenario === 'finish-complete' && $round === 1)
         || ($scenario === 'finish-repeat' && $round % 2 === 0)) {
         $output[] = ['type' => 'function_call', 'name' => 'sample', 'call_id' => 'call_' . $round, 'arguments' => '{"value":1}'];

@@ -288,10 +288,11 @@ final class PhoreAi
     }
 
     /**
-     * Execute a task until finish_task explicitly reports its outcome.
-     * Text-only responses trigger up to three automatic continuations without
-     * novel successful callbacks. The callback acknowledgement is completed
-     * before returning a resumable response ID. Other run modes are unchanged.
+     * Execute a task until a validated structured final result reports its outcome.
+     * Missing or invalid results trigger up to three automatic continuations without
+     * novel successful callbacks. Independent read-only callbacks can share a round.
+     * The final response ID is resumable without a separate acknowledgement.
+     * Other run modes are unchanged.
      *
      * @param callable(): void|null $beforeRequest Cancellation/budget guard before requests and callbacks.
      * @return TaskResultType Model-reported completion, partial completion or blockage.
@@ -312,7 +313,7 @@ final class PhoreAi
             $completion = new TaskCompletion($beforeRequest);
             $this->runInternal($context, $completion);
 
-            return $completion->result ?? throw new TaskCompletionException('Task ended without finish_task.');
+            return $completion->result ?? throw new TaskCompletionException('Task ended without a valid final result.');
         });
     }
 
@@ -326,14 +327,25 @@ final class PhoreAi
         if ($this->previousResponseId !== null) {
             $request = $request->withFollowUp($request->input, $this->previousResponseId);
         }
-        $tools = $completion === null ? $this->tools : [...$this->tools, $completion->tool];
-        if ($tools !== []) {
-            $request = $request->withTools(...$tools);
+        if ($this->tools !== []) {
+            $request = $request->withTools(...$this->tools);
         }
         if ($completion !== null) {
+            $readOnlyNames = array_keys(array_filter(
+                $this->callbackToolsByName(),
+                static fn (CallbackTool $tool): bool => $tool->readOnly,
+            ));
+            $batchInstructions = $readOnlyNames === []
+                ? 'Call one tool at a time.'
+                : 'Batch independent calls to these read-only tools in one response when possible: '
+                    . implode(', ', $readOnlyNames)
+                    . '. All other tools must be called alone. Never batch dependent calls.';
             $request = $request
-                ->withInstructions(Toolkit::appendInstructions($request->instructions, TaskCompletion::INSTRUCTIONS))
-                ->withExtraBody(['parallel_tool_calls' => false]);
+                ->withInstructions(Toolkit::appendInstructions(
+                    $request->instructions, TaskCompletion::INSTRUCTIONS . ' ' . $batchInstructions,
+                ))
+                ->withOutputSchema(TaskCompletion::SCHEMA_NAME, TaskCompletion::SCHEMA)
+                ->withExtraBody(['parallel_tool_calls' => $readOnlyNames !== []]);
         }
         $request = $this->applyOutputFormat($request, $this->outputFormat);
 
@@ -497,28 +509,36 @@ final class PhoreAi
         ?TaskCompletion $completion = null,
     ): AiResponse {
         $callbackTools = $this->callbackToolsByName();
-        if ($completion !== null) {
-            $callbackTools[TaskCompletion::TOOL_NAME] = $completion->tool;
-        }
 
         // Nur Callback-Runden zählen gegen das bestehende Callback-Limit.
         for ($iteration = 0; ;) {
             $completion?->checkActive();
-            $completion?->logResponse($response, $context);
             if (!$this->hasCallbackCalls($response)) {
                 if ($completion === null) {
                     return $response;
                 }
                 $responseId = $response->getId();
                 if ($responseId === null || $responseId === '') {
-                    throw new TaskCompletionException('Cannot continue unfinished task without a response ID.');
+                    throw new TaskCompletionException('Cannot complete or continue task without a response ID.');
                 }
+                // Ein valides Final ohne offene Calls ist unmittelbar fortsetzbar.
+                if ($completion->acceptFinal($response)) {
+                    $completion->logResponse($response, $context);
+                    $context?->emit('task_finish', [
+                        'status' => $completion->result->status,
+                        'blockers' => $completion->result->blockers,
+                        'response_id' => $responseId,
+                    ], $completion->result->summary, 'info');
+                    return $response;
+                }
+                $completion->logResponse($response, $context);
                 $nextRequest = $request->withFollowUp(
                     $completion->continuationInput($responseId, $context), $responseId,
                 );
                 $response = $this->sendRequest($nextRequest, $context, completion: $completion);
                 continue;
             }
+            $completion?->logResponse($response, $context);
 
             if ($this->maxCallbackRounds !== null && $iteration >= $this->maxCallbackRounds) {
                 $error = new CallbackRoundLimitException('Callback round limit (' . $this->maxCallbackRounds . ') reached with unresolved tool calls.');
@@ -536,29 +556,15 @@ final class PhoreAi
                 throw new \RuntimeException('Callback response contains malformed tool calls.');
             }
 
+            // Nach einem unzulässigen Batch bleibt der Task im sicheren Single-Call-Modus.
+            if ($completion?->requiresSingleCallMode()) {
+                $request = $request->withExtraBody(['parallel_tool_calls' => false]);
+            }
             // Instructions, Tools und Output-Schema muessen in jeder Runde erhalten bleiben.
             $nextRequest = $request->withFollowUp($outputs, $responseId);
             if ($context !== null && $context->retryPending) {
                 $context->retries++;
                 $context->retryPending = false;
-            }
-            if ($completion !== null && $completion->result !== null) {
-                // Tool-Output bestätigen, damit previous_response_id keine offenen Calls enthält.
-                // Nach dem akzeptierten Abschluss keine weiteren Seiteneffekte zulassen.
-                $ack = $nextRequest->withExtraBody(['tool_choice' => 'none'])->withInstructions(
-                    Toolkit::appendInstructions($request->instructions,
-                        'finish_task has been accepted for this run. Return a short final answer; no further tools.'),
-                );
-                $response = $this->sendRequest($ack, $context, completion: $completion);
-                if ($this->hasCallbackCalls($response) || $response->getId() === null || $response->getId() === '') {
-                    throw new TaskCompletionException('Invalid acknowledgement of finish_task at ' . $responseId . '.');
-                }
-                $context?->emit('task_finish', [
-                    'status' => $completion->result->status,
-                    'blockers' => $completion->result->blockers,
-                    'response_id' => $response->getId(),
-                ], $completion->result->summary, 'info');
-                return $response;
             }
             $response = $this->sendRequest($nextRequest, $context, completion: $completion);
         }
@@ -636,20 +642,36 @@ final class PhoreAi
             $calls[] = $item;
         }
 
-        // Jeder validierte Aufruf erhaelt genau ein Ergebnis mit seiner eigenen call_id.
+        // Nur explizit lesende Tools dürfen einen Batch bilden. Gemischte Batches
+        // vollständig ablehnen, bevor auch nur ein Callback Seiteneffekte auslösen kann.
+        if ($completion !== null && count($calls) > 1) {
+            $allowed = !$completion->requiresSingleCallMode();
+            foreach ($calls as $item) {
+                $allowed = $allowed && $callbackTools[$item['name']]->readOnly;
+            }
+            if (!$allowed) {
+                $names = array_column($calls, 'name');
+                $error = $completion->rejectBatch($names);
+                if ($context !== null) {
+                    $context->error($error, ['tools' => $names], deduplicate: false);
+                    $context->retryPending = true;
+                }
+                $output = $this->recoverableToolOutput($error);
+                return array_map(static fn (array $item): array => [
+                    'type' => 'function_call_output',
+                    'call_id' => $item['call_id'],
+                    'output' => $output,
+                ], $calls);
+            }
+        }
+
+        // Ein API-Batch bedeutet keine nebenläufige PHP-Ausführung.
         $toolOutputs = [];
         foreach ($calls as $item) {
             $completion?->checkActive();
-            if ($completion !== null && $item['name'] === TaskCompletion::TOOL_NAME && count($calls) !== 1) {
-                // Andere Calls dieses Batches ausführen, aber den verfrühten Abschluss ablehnen.
-                $error = $completion->rejectFinish('Call finish_task alone after all other tools have completed.');
-                $context?->error($error, ['tool' => $item['name'], 'call_id' => $item['call_id']], 'Premature finish_task in a mixed callback batch.');
-                $output = $this->recoverableToolOutput($error);
-            } else {
-                $output = $context === null
-                    ? $this->invokeCallbackTool($callbackTools[$item['name']], $item['arguments'])
-                    : $this->invokeLoggedCallback($callbackTools[$item['name']], $item['arguments'], $item['call_id'], $context);
-            }
+            $output = $context === null
+                ? $this->invokeCallbackTool($callbackTools[$item['name']], $item['arguments'])
+                : $this->invokeLoggedCallback($callbackTools[$item['name']], $item['arguments'], $item['call_id'], $context);
             $completion?->observeTool($item['name'], $item['arguments'], $output);
             $toolOutputs[] = [
                 'type' => 'function_call_output',

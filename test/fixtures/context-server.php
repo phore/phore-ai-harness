@@ -36,14 +36,7 @@ if ($scenario === 'request-failure' && str_contains(json_encode($input), 'fail-n
 }
 
 // Common callbacks are requested once per high-level operation, not once per context.
-if (isset($tools['finish_task']) && $lastCall === 'finish') {
-    // Acknowledge the completion callback without requesting more tools.
-    if (($request['tool_choice'] ?? null) !== 'none') {
-        http_response_code(400);
-        echo '{"error":{"message":"finish_task acknowledgement must disable tools"}}';
-        return;
-    }
-} elseif ($scenario === 'ask' && !$followUp && isset($tools['ask_user_question'])) {
+if ($scenario === 'ask' && !$followUp && isset($tools['ask_user_question'])) {
     $output[] = ['type' => 'function_call', 'name' => 'ask_user_question', 'call_id' => 'ask', 'arguments' => '{"question":"Which variant?"}'];
     $text = '';
 } elseif (isset($tools['write_text']) && (!$followUp || $lastCall === 'ask' || $scenario === 'text-limit' || ($toolOutput['ok'] ?? true) === false)) {
@@ -86,19 +79,13 @@ if (isset($tools['finish_task']) && $lastCall === 'finish') {
     }
     $output[] = ['type' => 'image_generation_call', 'result' => base64_encode('fixture-image')];
     $text = '';
-} elseif (isset($tools['finish_task'])) {
+} elseif (($format['name'] ?? null) === 'TaskResultType') {
     $blocked = $scenario === 'task-blocked';
-    $output[] = [
-        'type' => 'function_call',
-        'name' => 'finish_task',
-        'call_id' => 'finish',
-        'arguments' => json_encode([
-            'status' => $blocked ? 'blocked' : 'completed',
-            'summary' => $blocked ? 'Source verification failed.' : 'Task completed.',
-            'blockers' => $blocked ? ['Missing evidence'] : [],
-        ], JSON_THROW_ON_ERROR),
-    ];
-    $text = '';
+    $text = json_encode([
+        'status' => $blocked ? 'blocked' : 'completed',
+        'summary' => $blocked ? 'Source verification failed.' : 'Task completed.',
+        'blockers' => $blocked ? ['Missing evidence'] : [],
+    ], JSON_THROW_ON_ERROR);
 } elseif (($format['name'] ?? null) === 'ChoiceResultType') {
     $text = json_encode([
         'determined' => $scenario !== 'simple-undetermined',

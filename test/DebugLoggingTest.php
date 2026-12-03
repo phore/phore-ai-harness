@@ -134,7 +134,7 @@ final class DebugLoggingTest extends TestCase
         self::assertSame(12, $logger->stats()->tokens_total);
     }
 
-    public function testTaskContinuesAfterCommentaryAndAcknowledgesFinish(): void
+    public function testTaskContinuesAfterCommentaryAndFinishesWithoutAcknowledgement(): void
     {
         $logger = new RecordingDebugLogger();
         $values = [];
@@ -154,9 +154,9 @@ final class DebugLoggingTest extends TestCase
         self::assertSame('Task report', $result->summary);
         self::assertSame([], $result->blockers);
         self::assertSame([1], $values);
-        self::assertSame('r_4', $context->getResponseId());
-        self::assertSame(5, $logger->stats()->requests);
-        self::assertSame(2, $logger->stats()->tool_calls);
+        self::assertSame('r_3', $context->getResponseId());
+        self::assertSame(4, $logger->stats()->requests);
+        self::assertSame(1, $logger->stats()->tool_calls);
         $commentary = array_values(array_filter($logger->events, fn (LogEvent $e) => $e->type === 'commentary'));
         self::assertSame(['Work in progress 0', 'Work in progress 2'], array_column($commentary, 'message'));
         $continuations = array_values(array_filter($logger->events, fn (LogEvent $e) => $e->type === 'continuation'));
@@ -172,7 +172,8 @@ final class DebugLoggingTest extends TestCase
             $result = $ai->runTask();
             self::assertSame($status, $result->status);
             self::assertSame(['Missing input'], $result->blockers);
-            self::assertSame('r_1', $ai->getLastResponseId());
+            self::assertSame('r_0', $ai->getLastResponseId());
+            self::assertSame(1, $logger->stats()->requests);
             self::assertSame($status, $logger->stats()->status);
         }
     }
@@ -205,22 +206,55 @@ final class DebugLoggingTest extends TestCase
         }
     }
 
-    public function testFinishAcknowledgementCannotExecuteAnotherTool(): void
+    public function testInvalidFinalResultIsNotAccepted(): void
     {
-        $calls = 0;
-        $ai = (new PhoreAi($this->client('finish-after-ack')))->with(
-            new CallbackTool(static function (int $value) use (&$calls): int {
-                $calls++;
+        $logger = new RecordingDebugLogger();
+        $ai = (new PhoreAi($this->client('finish-invalid')))->withLogger($logger);
+        $result = $ai->runTask();
+        self::assertSame('Task report', $result->summary);
+        self::assertSame('r_1', $ai->getLastResponseId());
+        self::assertSame(2, $logger->stats()->requests);
+    }
+
+    public function testIndependentReadOnlyCallbacksShareOneRound(): void
+    {
+        $logger = new RecordingDebugLogger();
+        $values = [];
+        $ai = (new PhoreAi($this->client('finish-batch-read')))->withLogger($logger)->with(
+            new CallbackTool(static function (int $value) use (&$values): int {
+                $values[] = $value;
                 return $value;
-            }, name: 'sample'),
+            }, name: 'sample', readOnly: true),
         );
-        $this->expectException(TaskCompletionException::class);
-        try {
-            $ai->runTask();
-        } finally {
-            self::assertSame(0, $calls);
-            self::assertNull($ai->getLastResponseId());
-        }
+        self::assertSame('completed', $ai->runTask()->status);
+        self::assertSame([1, 2], $values);
+        self::assertSame(2, $logger->stats()->requests);
+        self::assertSame(2, $logger->stats()->tool_calls);
+        self::assertSame('r_1', $ai->getLastResponseId());
+    }
+
+    public function testMixedBatchIsRejectedBeforeSideEffects(): void
+    {
+        $logger = new RecordingDebugLogger();
+        $reads = [];
+        $writes = [];
+        $ai = (new PhoreAi($this->client('finish-batch-mixed')))->withLogger($logger)->with(
+            new CallbackTool(static function (int $value) use (&$reads): int {
+                $reads[] = $value;
+                return $value;
+            }, name: 'sample', readOnly: true),
+            new CallbackTool(static function (int $value) use (&$writes): int {
+                $writes[] = $value;
+                return $value;
+            }, name: 'mutate'),
+        );
+        self::assertSame('completed', $ai->runTask()->status);
+        self::assertSame([], $reads);
+        self::assertSame([2], $writes);
+        self::assertSame(3, $logger->stats()->requests);
+        self::assertSame(1, $logger->stats()->tool_calls);
+        self::assertSame(1, $logger->stats()->retries);
+        self::assertSame('r_2', $ai->getLastResponseId());
     }
 
     public function testTaskCancellationGuardPreventsCallbackExecution(): void

@@ -114,7 +114,7 @@ trait AiContextTrait
      * @param array<string,mixed> $options Per-call options.
      * @param callable(): void|null $beforeRequest Cancellation/budget guard.
      * @return TaskResultType Status, summary and unresolved blockers.
-     * @throws \Phore\AiHarness\Task\TaskCompletionException If no valid finish_task is received.
+     * @throws \Phore\AiHarness\Task\TaskCompletionException If no valid final task result is received.
      * @example $result = $mail->ai_task('Verify the supplied facts.');
      * @see AiContext::task()
      */

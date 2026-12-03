@@ -197,13 +197,18 @@ final class AiContextTest extends TestCase
         self::assertSame('completed', $context->task('Prepare the source.')->status);
         $first = $context->getResponseId();
         self::assertNotNull($first);
-        self::assertSame('finish', $this->lastRequest()['input'][0]['call_id']);
+        self::assertSame('TaskResultType', $this->lastRequest()['text']['format']['name']);
+        self::assertArrayNotHasKey('previous_response_id', $this->lastRequest());
+        self::assertStringContainsString('Prepare the source.', json_encode($this->lastRequest()['input']));
 
         self::assertSame('completed', $context->task('Verify the source.')->status);
+        self::assertSame($first, $this->lastRequest()['previous_response_id']);
         $second = $context->getResponseId();
         self::assertNotSame($first, $second);
 
-        self::assertSame('ready', $context->text('Summarize the verified source.'));
+        // Recreate the context like a subsequent HTTP request in a consumer.
+        $resumed = $this->context()->resumeFromResponseId($second);
+        self::assertSame('ready', $resumed->text('Summarize the verified source.'));
         self::assertSame($second, $this->lastRequest()['previous_response_id']);
     }
 

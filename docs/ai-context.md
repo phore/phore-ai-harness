@@ -17,8 +17,12 @@ Das Task-Beispiel steht unter [`examples/04-task.php`](../examples/04-task.php).
 
 `task()` ist der Einstieg für Agent-Aufträge mit Tool Calls, Änderungen und
 Validierungen. `text()` bleibt für Antworten und Textgenerierung. Der
-Task-Loop endet nicht durch eine gewöhnliche Textantwort, sondern durch
-`finish_task`. Ohne Abschluss wird automatisch weitergearbeitet.
+Task-Loop endet erst mit einem validierten strukturierten Abschlussresultat.
+Die finale Response-ID ist ohne zusätzlichen Bestätigungsrequest fortsetzbar.
+Unabhängige `CallbackTool`-Aufrufe mit `readOnly: true` dürfen eine Modellrunde
+teilen. PHP führt sie sequenziell aus. Unzulässige Batches werden vollständig
+abgelehnt; danach gilt Single-Call-Modus. Ohne Abschluss wird automatisch
+weitergearbeitet.
 
 ```php
 use Phore\AiHarness\AiContext;

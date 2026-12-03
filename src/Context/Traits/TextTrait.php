@@ -20,7 +20,7 @@ use RuntimeException;
 trait TextTrait
 {
     /**
-     * Execute a task with explicit finish_task completion and a resumable cursor.
+     * Execute a task with a validated structured final result and a resumable cursor.
      *
      * Intermediate model text is logged as commentary. Normal text() and
      * structured output operations retain their existing completion semantics.
@@ -29,7 +29,7 @@ trait TextTrait
      * @param array<string, mixed> $options Per-call overrides, including debug_log.
      * @param callable(): void|null $beforeRequest Cancellation/budget guard before requests and callbacks.
      * @return TaskResultType Explicit model-reported status, summary and blockers.
-     * @throws \Phore\AiHarness\Task\TaskCompletionException If no valid finish_task is received.
+     * @throws \Phore\AiHarness\Task\TaskCompletionException If no valid final task result is received.
      * @example $result = $context->task('Update all affected files.', options: ['debug_log' => true]);
      * @see PhoreAi::runTask()
      */
