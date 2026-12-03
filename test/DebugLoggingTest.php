@@ -17,6 +17,7 @@ use Phore\AiHarness\PhoreAi;
 use Phore\AiHarness\ToolType\CallbackTool;
 use Phore\AiHarness\ToolType\TaskErrorException;
 use Phore\AiHarness\ToolType\RecoverableToolException;
+use Phore\AiHarness\Tools\ContextRewind\ContextRewindToolSet;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -293,6 +294,105 @@ final class DebugLoggingTest extends TestCase
             self::assertCount(1, $skipped);
             self::assertSame('delete_3', $skipped[0]->context['call_id']);
             self::assertSame('edit_2', $skipped[0]->context['failed_call_id']);
+        }
+    }
+
+    public function testContextRewindIsOptInAndTaskOnly(): void
+    {
+        $context = new AiContext(options: ['client' => $this->client('rewind-disabled')]);
+        self::assertSame('completed', $context->task('No rewind tool.')->status);
+
+        $context = new AiContext(options: ['client' => $this->client('rewind-text')]);
+        $context->addToolSet(new ContextRewindToolSet());
+        self::assertSame('ready', $context->text('Normal text.'));
+    }
+
+    public function testContextRewindRestoresRootAndIntermediateInputsWithoutReexecutingCallbacks(): void
+    {
+        $toolSet = new ContextRewindToolSet();
+        foreach (['rewind-root', 'rewind-middle', 'rewind-resumed', 'rewind-root'] as $scenario) {
+            $logger = new RecordingDebugLogger();
+            $values = [];
+            $context = new AiContext(
+                prompts: new CallbackTool(static function (int $value) use (&$values): int {
+                    $values[] = $value;
+                    return $value;
+                }, name: 'sample'),
+                options: ['client' => $this->client($scenario), 'debug_log' => $logger],
+            );
+            $context->addToolSet($toolSet);
+            if ($scenario === 'rewind-resumed') {
+                $context->resumeFromResponseId('r_prior');
+            }
+            $result = $context->task('Original rewind task.');
+            self::assertSame('completed', $result->status);
+            self::assertSame([1, 2], $values);
+            self::assertSame(4, $logger->stats()->requests);
+            self::assertSame(3, $logger->stats()->tool_calls);
+            self::assertSame('r_3', $context->getResponseId());
+            $events = array_values(array_filter(
+                $logger->events,
+                static fn (LogEvent $event): bool => $event->type === 'context_rewind',
+            ));
+            self::assertCount(1, $events);
+            self::assertSame($scenario === 'rewind-middle' ? 'C2' : 'C1', $events[0]->context['checkpoint']);
+            self::assertSame('r_2', $events[0]->context['from_response_id']);
+            self::assertSame(1, $events[0]->context['rewinds']);
+        }
+    }
+
+    public function testContextRewindRejectsUnknownAbandonedAndOverLimitCheckpoints(): void
+    {
+        // The fixture verifies all three errors, also when no logger is installed.
+        foreach ([new RecordingDebugLogger(), null] as $logger) {
+            $values = [];
+            $options = ['client' => $this->client('rewind-errors')];
+            if ($logger !== null) {
+                $options['debug_log'] = $logger;
+            }
+            $context = new AiContext(
+                prompts: new CallbackTool(static function (int $value) use (&$values): int {
+                    $values[] = $value;
+                    return $value;
+                }, name: 'sample'),
+                options: $options,
+            );
+            $context->addToolSet(new ContextRewindToolSet(maxRewinds: 1));
+            self::assertSame('completed', $context->task('Original rewind task.')->status);
+            self::assertSame([1], $values);
+            self::assertSame('r_5', $context->getResponseId());
+            if ($logger !== null) {
+                self::assertSame(6, $logger->stats()->requests);
+                self::assertSame(5, $logger->stats()->tool_calls);
+                self::assertSame(3, $logger->stats()->retries);
+            }
+        }
+    }
+
+    public function testContextRewindDoesNotResetCallbackRoundLimit(): void
+    {
+        $logger = new RecordingDebugLogger();
+        $values = [];
+        $context = new AiContext(
+            prompts: new CallbackTool(static function (int $value) use (&$values): int {
+                $values[] = $value;
+                return $value;
+            }, name: 'sample'),
+            options: [
+                'client' => $this->client('rewind-limit'),
+                'debug_log' => $logger,
+                'max_callback_rounds' => 3,
+            ],
+        );
+        $context->addToolSet(new ContextRewindToolSet());
+        $this->expectException(\Phore\AiHarness\ToolType\CallbackRoundLimitException::class);
+        try {
+            $context->task('Original rewind task.');
+        } finally {
+            self::assertSame([1, 2], $values);
+            self::assertSame(4, $logger->stats()->requests);
+            self::assertSame(3, $logger->stats()->tool_calls);
+            self::assertNull($context->getResponseId());
         }
     }
 

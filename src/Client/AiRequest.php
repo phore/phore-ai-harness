@@ -76,8 +76,11 @@ final class AiRequest
         return array_replace_recursive($body, $this->extraBody);
     }
 
-    /** @param string|array<mixed> $input */
-    public function withFollowUp(string|array $input, string $previousResponseId): self
+    /**
+     * Replace the input and parent cursor; null starts a new root.
+     * @param string|array<mixed> $input
+     */
+    public function withFollowUp(string|array $input, ?string $previousResponseId): self
     {
         return clone($this, [
             'input' => $input,
