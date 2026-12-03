@@ -24,12 +24,15 @@ readonly class CallbackTool implements ToolType
      * @param string|null $name Optionaler OpenAI-Tool-Name. Wenn nicht gesetzt, wird ein Name aus dem Callable abgeleitet.
      * @param string|null $description Optionale Tool-Beschreibung. Wenn nicht gesetzt, wird die PHPDoc-Beschreibung des Callables verwendet.
      * @param bool $strict Ob das OpenAI Function Tool als strict deklariert wird.
+     * @param bool $singleCall Require a separate model round in task mode; otherwise callbacks
+     *     may be batched in response order, including callbacks with side effects.
      */
     public function __construct(
         callable $callback,
         ?string $name = null,
         public ?string $description = null,
         public bool $strict = true,
+        public bool $singleCall = false,
     ) {
         $this->callback = $callback;
         $this->name = $this->normalizeName($name ?? $this->deriveName($callback));

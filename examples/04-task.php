@@ -24,7 +24,7 @@ $context = new AiContext(prompts: [
 ]);
 
 // Use task() for multi-step tool work. Intermediate text does not end the run.
-// finish_task reports completed, partial or blocked; no explicit finish raises an exception.
+// A validated final result reports completed, partial or blocked; missing completion raises an exception.
 $result = $context->task(
     'Lade CASE-42, werte die Fakten aus und prüfe mögliche Ursachen. '
     . 'Kennzeichne fehlende Belege und schließe alle unabhängigen Prüfschritte ab.',

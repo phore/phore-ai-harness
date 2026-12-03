@@ -9,60 +9,79 @@ use Phore\AiHarness\Client\AiResponse;
 use Phore\AiHarness\Helper\Toolkit;
 use Phore\AiHarness\Logging\RunContext;
 use Phore\AiHarness\Result\TaskResultType;
-use Phore\AiHarness\ToolType\CallbackTool;
 use Phore\AiHarness\ToolType\RecoverableToolException;
 
 /** @internal State belongs to one task invocation, not the conversation. */
 final class TaskCompletion
 {
+    // Der bisherige interne Tool-Name bleibt für Task-Aufträge reserviert.
     public const TOOL_NAME = 'finish_task';
-    public const INSTRUCTIONS = 'Complete all permitted work and validations, then call finish_task alone. '
-        . 'Use partial or blocked only when no permitted work remains. Text alone does not end this task.';
+    public const SCHEMA_NAME = 'TaskResultType';
+    public const SCHEMA = [
+        'type' => 'object',
+        'properties' => [
+            'status' => [
+                'type' => 'string',
+                'enum' => ['completed', 'partial', 'blocked'],
+                'description' => 'Actual task outcome after all permitted work and validations.',
+            ],
+            'summary' => [
+                'type' => 'string',
+                'description' => 'Actual results in the user language.',
+            ],
+            'blockers' => [
+                'type' => 'array',
+                'items' => ['type' => 'string'],
+                'description' => 'Remaining work and reasons; empty only for completed.',
+            ],
+        ],
+        'required' => ['status', 'summary', 'blockers'],
+        'additionalProperties' => false,
+    ];
+    public const INSTRUCTIONS = 'Complete all permitted work and validations before returning the final JSON result. '
+        . 'Use completed only for fully completed work; use partial or blocked only when no permitted work remains. '
+        . 'Intermediate text does not end this task. Do not return the final result while tool calls remain.';
     private const MAX_CONTINUATIONS = 3;
 
-    public readonly CallbackTool $tool;
     public ?TaskResultType $result = null;
 
     private ?Closure $beforeRequest;
     private int $continuations = 0;
-    private int $rejectedFinishes = 0;
+    private bool $singleCallMode = false;
     /** @var array<string, true> */
     private array $seenCalls = [];
 
     public function __construct(?callable $beforeRequest)
     {
         $this->beforeRequest = $beforeRequest === null ? null : Closure::fromCallable($beforeRequest);
-        $this->tool = new CallbackTool(
-            /**
-             * @param string $status completed, partial or blocked.
-             * @param string $summary Actual results in the user's language.
-             * @param string[] $blockers Unresolved work and reasons; empty for completed.
-             */
-            function (string $status, string $summary, array $blockers): string {
-                if (!in_array($status, ['completed', 'partial', 'blocked'], true) || trim($summary) === '') {
-                    throw $this->rejectFinish('Provide a valid status and a non-empty summary.');
-                }
-                if (!array_is_list($blockers)) {
-                    throw $this->rejectFinish('Blockers must be a list of strings.');
-                }
-                foreach ($blockers as $blocker) {
-                    if (!is_string($blocker) || trim($blocker) === '') {
-                        throw $this->rejectFinish('Each blocker must describe unresolved work or its cause.');
-                    }
-                }
-                if (($status === 'completed') !== ($blockers === [])) {
-                    throw $this->rejectFinish('Completed requires no blockers; partial or blocked requires blockers.');
-                }
+    }
 
-                $this->result = new TaskResultType($status, $summary, $blockers);
-                return 'Task finish accepted. No further work or tool calls.';
-            },
-            name: self::TOOL_NAME,
-            description: 'Finish the current task only after all permitted work and validations. '
-                . 'Use completed for fully completed work, partial for completed and unresolved work, '
-                . 'or blocked when the task cannot proceed. List unresolved work and reasons. '
-                . 'Call alone, never together with other tools.',
-        );
+    /** Accept only an explicit, semantically valid final result without open callbacks. */
+    public function acceptFinal(AiResponse $response): bool
+    {
+        try {
+            $value = json_decode($response->getOutputText(), false, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return false;
+        }
+        if (!$value instanceof \stdClass || count(get_object_vars($value)) !== 3
+            || !is_string($value->status ?? null)
+            || !in_array($value->status, ['completed', 'partial', 'blocked'], true)
+            || !is_string($value->summary ?? null) || trim($value->summary) === ''
+            || !is_array($value->blockers ?? null) || !array_is_list($value->blockers)) {
+            return false;
+        }
+        foreach ($value->blockers as $blocker) {
+            if (!is_string($blocker) || trim($blocker) === '') {
+                return false;
+            }
+        }
+        if (($value->status === 'completed') !== ($value->blockers === [])) {
+            return false;
+        }
+
+        $this->result = new TaskResultType($value->status, $value->summary, $value->blockers);
+        return true;
     }
 
     /** Cancellation or application budget checks may throw before requests and callbacks. */
@@ -73,21 +92,38 @@ final class TaskCompletion
         }
     }
 
-    public function rejectFinish(string $reason): RecoverableToolException
+    public function requiresSingleCallMode(): bool
     {
-        if (++$this->rejectedFinishes > self::MAX_CONTINUATIONS) {
-            throw new TaskCompletionException('finish_task rejected repeatedly: ' . $reason);
-        }
-
-        return new RecoverableToolException($reason);
+        return $this->singleCallMode;
     }
 
-    /** A novel successful callback is a progress heuristic, not proof of completed work. */
-    public function observeTool(string $name, string $arguments, string|array $output): void
+    /** @param list<string> $names */
+    public function rejectBatch(array $names): RecoverableToolException
     {
-        if ($name === self::TOOL_NAME
-            || (is_string($output) && (str_starts_with(ltrim($output), '{"ok":false') || trim($output) === 'false'))) {
-            return;
+        $reason = 'Task callback batch rejected; no callbacks were executed: ' . implode(', ', $names) . '.';
+        if ($this->singleCallMode) {
+            throw new TaskCompletionException($reason . ' Provider violated single-call mode.');
+        }
+        $this->singleCallMode = true;
+
+        return new RecoverableToolException($reason . ' Call one tool at a time.');
+    }
+
+    /**
+     * Record progress and return false for an explicitly reported tool failure.
+     * A scalar false can be a valid result, but does not count as progress.
+     */
+    public function recordToolOutcome(string $name, string $arguments, string|array $output): bool
+    {
+        if (is_string($output)) {
+            $text = ltrim($output);
+            $result = str_starts_with($text, '{') ? json_decode($text, true) : null;
+            if (is_array($result) && ($result['ok'] ?? null) === false) {
+                return false;
+            }
+            if (trim($text) === 'false') {
+                return true;
+            }
         }
         $decoded = json_decode($arguments, true, 512, JSON_THROW_ON_ERROR);
         ksort($decoded);
@@ -96,6 +132,8 @@ final class TaskCompletion
             $this->seenCalls[$fingerprint] = true;
             $this->continuations = 0;
         }
+
+        return true;
     }
 
     /** @return list<array<string, mixed>> */
@@ -104,7 +142,7 @@ final class TaskCompletion
         if ($this->continuations >= self::MAX_CONTINUATIONS) {
             throw new TaskCompletionException(
                 'Task stopped after ' . self::MAX_CONTINUATIONS
-                . ' automatic continuations without new successful tool calls; finish_task missing at ' . $responseId . '.',
+                . ' automatic continuations without new successful tool calls; valid final task result missing at ' . $responseId . '.',
             );
         }
         $this->continuations++;
@@ -118,12 +156,12 @@ final class TaskCompletion
             'role' => 'developer',
             'content' => [[
                 'type' => 'input_text',
-                'text' => 'Continue this unfinished task or call finish_task if no permitted work remains.',
+                'text' => 'Continue this unfinished task or return a valid final JSON result if no permitted work remains.',
             ]],
         ]];
     }
 
-    /** Every assistant message before finish_task is intermediate, regardless of provider phase. */
+    /** Log progress, but never duplicate the accepted final result as commentary. */
     public function logResponse(AiResponse $response, ?RunContext $context): void
     {
         if ($context === null) {
@@ -132,14 +170,15 @@ final class TaskCompletion
         $output = $response->body['output'] ?? null;
         if (!is_array($output) || $output === []) {
             $text = $response->getOutputText();
-            if (trim($text) !== '') {
+            if ($this->result === null && trim($text) !== '') {
                 $context->emit('commentary', ['response_id' => $response->getId()], $text, 'info');
             }
             return;
         }
         foreach ($output as $item) {
             if (!is_array($item) || ($item['type'] ?? null) !== 'message'
-                || ($item['role'] ?? 'assistant') !== 'assistant') {
+                || ($item['role'] ?? 'assistant') !== 'assistant'
+                || ($this->result !== null && ($item['phase'] ?? null) !== 'commentary')) {
                 continue;
             }
             $text = '';

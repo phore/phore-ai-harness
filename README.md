@@ -508,7 +508,17 @@ $status = $context->text('What is the customer status?');
 ```
 
 Use `task()` for multi-step agent work, tool side effects and validation.
-Intermediate text does not finish the run: the model must call `finish_task`.
+Intermediate text does not finish the run: the model must return a valid
+structured final result. No separate completion callback or acknowledgement
+request is needed. Callbacks, including writes, may share a model round by
+default. PHP executes them sequentially in response order. Set
+`singleCall: true` on a `CallbackTool` to require its own round. A batch that
+violates this constraint is rejected before execution and the task switches
+to single-call mode. A recoverable tool error or an explicit JSON
+`{"ok":false}` result stops the remaining callbacks in that batch. The model
+receives successful results, the failed result and a skipped result for
+each unexecuted call. Successful side effects are not rolled back; fatal
+exceptions still abort the task.
 The result contains `status` (`completed`, `partial`, `blocked`), `summary`
 and `blockers`. Only `completed` means all requested work is done. Missing
 completion triggers up to three automatic continuations without novel

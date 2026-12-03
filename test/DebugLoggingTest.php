@@ -134,7 +134,7 @@ final class DebugLoggingTest extends TestCase
         self::assertSame(12, $logger->stats()->tokens_total);
     }
 
-    public function testTaskContinuesAfterCommentaryAndAcknowledgesFinish(): void
+    public function testTaskContinuesAfterCommentaryAndFinishesWithoutAcknowledgement(): void
     {
         $logger = new RecordingDebugLogger();
         $values = [];
@@ -154,9 +154,9 @@ final class DebugLoggingTest extends TestCase
         self::assertSame('Task report', $result->summary);
         self::assertSame([], $result->blockers);
         self::assertSame([1], $values);
-        self::assertSame('r_4', $context->getResponseId());
-        self::assertSame(5, $logger->stats()->requests);
-        self::assertSame(2, $logger->stats()->tool_calls);
+        self::assertSame('r_3', $context->getResponseId());
+        self::assertSame(4, $logger->stats()->requests);
+        self::assertSame(1, $logger->stats()->tool_calls);
         $commentary = array_values(array_filter($logger->events, fn (LogEvent $e) => $e->type === 'commentary'));
         self::assertSame(['Work in progress 0', 'Work in progress 2'], array_column($commentary, 'message'));
         $continuations = array_values(array_filter($logger->events, fn (LogEvent $e) => $e->type === 'continuation'));
@@ -172,7 +172,8 @@ final class DebugLoggingTest extends TestCase
             $result = $ai->runTask();
             self::assertSame($status, $result->status);
             self::assertSame(['Missing input'], $result->blockers);
-            self::assertSame('r_1', $ai->getLastResponseId());
+            self::assertSame('r_0', $ai->getLastResponseId());
+            self::assertSame(1, $logger->stats()->requests);
             self::assertSame($status, $logger->stats()->status);
         }
     }
@@ -205,21 +206,93 @@ final class DebugLoggingTest extends TestCase
         }
     }
 
-    public function testFinishAcknowledgementCannotExecuteAnotherTool(): void
+    public function testInvalidFinalResultIsNotAccepted(): void
     {
-        $calls = 0;
-        $ai = (new PhoreAi($this->client('finish-after-ack')))->with(
-            new CallbackTool(static function (int $value) use (&$calls): int {
-                $calls++;
+        $logger = new RecordingDebugLogger();
+        $ai = (new PhoreAi($this->client('finish-invalid')))->withLogger($logger);
+        $result = $ai->runTask();
+        self::assertSame('Task report', $result->summary);
+        self::assertSame('r_1', $ai->getLastResponseId());
+        self::assertSame(2, $logger->stats()->requests);
+    }
+
+    public function testOrderedWriteCallbacksShareOneRound(): void
+    {
+        $logger = new RecordingDebugLogger();
+        $values = [];
+        $record = static function (int $value) use (&$values): int {
+            $values[] = $value;
+            return $value;
+        };
+        $ai = (new PhoreAi($this->client('finish-batch-ordered')))->withLogger($logger)->with(
+            new CallbackTool($record, name: 'move'),
+            new CallbackTool($record, name: 'edit'),
+            new CallbackTool($record, name: 'delete'),
+        );
+        self::assertSame('completed', $ai->runTask()->status);
+        self::assertSame([1, 2, 3], $values);
+        self::assertSame(2, $logger->stats()->requests);
+        self::assertSame(3, $logger->stats()->tool_calls);
+        self::assertSame('r_1', $ai->getLastResponseId());
+    }
+
+    public function testExclusiveToolBatchIsRejectedBeforeSideEffects(): void
+    {
+        $logger = new RecordingDebugLogger();
+        $reads = [];
+        $writes = [];
+        $ai = (new PhoreAi($this->client('finish-batch-exclusive')))->withLogger($logger)->with(
+            new CallbackTool(static function (int $value) use (&$reads): int {
+                $reads[] = $value;
                 return $value;
             }, name: 'sample'),
+            new CallbackTool(static function (int $value) use (&$writes): int {
+                $writes[] = $value;
+                return $value;
+            }, name: 'mutate', singleCall: true),
         );
-        $this->expectException(TaskCompletionException::class);
-        try {
-            $ai->runTask();
-        } finally {
-            self::assertSame(0, $calls);
-            self::assertNull($ai->getLastResponseId());
+        self::assertSame('completed', $ai->runTask()->status);
+        self::assertSame([], $reads);
+        self::assertSame([2], $writes);
+        self::assertSame(3, $logger->stats()->requests);
+        self::assertSame(1, $logger->stats()->tool_calls);
+        self::assertSame(1, $logger->stats()->retries);
+        self::assertSame('r_2', $ai->getLastResponseId());
+    }
+
+    public function testBatchStopsAfterReportedFailureAndResumesWithoutRepeatingSuccess(): void
+    {
+        foreach (['finish-batch-error', 'finish-batch-result-error'] as $scenario) {
+            $logger = new RecordingDebugLogger();
+            $values = [];
+            $record = static function (int $value) use (&$values, $scenario): string {
+                $values[] = $value;
+                if ($value === 2) {
+                    if ($scenario === 'finish-batch-error') {
+                        throw new RecoverableToolException('Edit failed.');
+                    }
+                    return '{"error":"Edit failed.","ok":false}';
+                }
+
+                return (string) $value;
+            };
+            $ai = (new PhoreAi($this->client($scenario)))->withLogger($logger)->with(
+                new CallbackTool($record, name: 'move'),
+                new CallbackTool($record, name: 'edit'),
+                new CallbackTool($record, name: 'delete'),
+            );
+            self::assertSame('completed', $ai->runTask()->status);
+            self::assertSame([1, 2, 4, 3], $values);
+            self::assertSame(3, $logger->stats()->requests);
+            self::assertSame(4, $logger->stats()->tool_calls);
+            self::assertSame('r_2', $ai->getLastResponseId());
+            $skipped = array_values(array_filter(
+                $logger->events,
+                static fn (LogEvent $event): bool => $event->type === 'tool_skipped',
+            ));
+            self::assertCount(1, $skipped);
+            self::assertSame('delete_3', $skipped[0]->context['call_id']);
+            self::assertSame('edit_2', $skipped[0]->context['failed_call_id']);
         }
     }
 
