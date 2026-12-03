@@ -25,10 +25,13 @@ $result = $context->task(
 echo $result->summary;
 ```
 
-The optional constructor argument `maxRewinds` defaults to 5 and must be
-positive. Set it to a smaller value when the task budget is tight. Enable
-only on contexts where the model may discard temporary context. Other run
-modes, including text and structured output, never expose this tool.
+The optional constructor argument `maxRewinds` defaults to null (unlimited).
+Set a positive integer to enforce a per-task rewind limit. Without such a
+limit, repeated rewinds can continue indefinitely unless the task finishes
+or a task-level limit intervenes. Use `max_callback_rounds` or the
+`beforeRequest` guard for execution budgets. Enable only on contexts where
+the model may discard temporary context. Other run modes, including text
+and structured output, never expose this tool.
 
 ## Model contract
 

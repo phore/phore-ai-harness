@@ -15,10 +15,10 @@ final readonly class ContextRewindTool extends CallbackTool implements TaskRunti
 {
     public const NAME = 'context_rewind';
 
-    public function __construct(private int $maxRewinds)
+    public function __construct(private ?int $maxRewinds)
     {
-        if ($maxRewinds < 1) {
-            throw new InvalidArgumentException('Context rewind maxRewinds must be positive.');
+        if ($maxRewinds !== null && $maxRewinds < 1) {
+            throw new InvalidArgumentException('Context rewind maxRewinds must be positive or null.');
         }
 
         parent::__construct(
@@ -34,8 +34,8 @@ final readonly class ContextRewindTool extends CallbackTool implements TaskRunti
                 . 'errors and remaining work; include relevant earlier rewind summaries. '
                 . 'Rewind keeps external changes and costs; never repeat already completed actions. '
                 . 'Call alone, after receiving the results of relevant tool calls. '
-                . 'Resume the original task using the retained summary. Maximum accepted rewinds: '
-                . $maxRewinds . '.',
+                . 'Resume the original task using the retained summary.'
+                . ($maxRewinds === null ? '' : ' Maximum accepted rewinds: ' . $maxRewinds . '.'),
             singleCall: true,
         );
     }

@@ -17,12 +17,12 @@ final readonly class ContextRewindToolSet implements AiToolSet
     private ContextRewindTool $tool;
 
     /**
-     * @param int $maxRewinds Maximum accepted rewinds per task (positive).
-     * @throws \InvalidArgumentException If maxRewinds is not positive.
+     * @param int|null $maxRewinds Positive maximum per task, or null for unlimited rewinds.
+     * @throws \InvalidArgumentException If a non-null maxRewinds is not positive.
      * @example $context->addToolSet(new ContextRewindToolSet(maxRewinds: 5));
      * @see \Phore\AiHarness\AiContext::task()
      */
-    public function __construct(int $maxRewinds = 5)
+    public function __construct(?int $maxRewinds = null)
     {
         $this->tool = new ContextRewindTool($maxRewinds);
     }

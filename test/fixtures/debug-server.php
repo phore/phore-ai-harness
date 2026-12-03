@@ -55,7 +55,12 @@ if (str_starts_with($scenario, 'rewind-')) {
             'Invalid checkpoint marker',
         );
         $round = (int) $m[1] - 1;
-        $require($round <= ($scenario === 'rewind-errors' ? 5 : 3), 'Fixture safety limit reached');
+        $limit = match ($scenario) {
+            'rewind-errors' => 5,
+            'rewind-unlimited' => 6,
+            default => 3,
+        };
+        $require($round <= $limit, 'Fixture safety limit reached');
         $parent = $request['previous_response_id'] ?? null;
         $rootParent = $scenario === 'rewind-resumed' ? 'r_prior' : null;
         $callOutputs = array_values(array_filter($input, static fn (array $item): bool =>
@@ -93,7 +98,20 @@ if (str_starts_with($scenario, 'rewind-')) {
                 'Missing or invalid rewind summary');
         };
 
-        if ($round === 0) {
+        if ($scenario === 'rewind-unlimited') {
+            $require($parent === null && $callOutputs === []
+                && str_contains(json_encode($input), 'Original rewind task.'),
+                'Unlimited rewind must retain the root task');
+            if ($round > 0) {
+                $checkSummary('C1', 'Completed batch ' . $round . '.');
+            }
+            if ($round < 6) {
+                $addCall('context_rewind', 'rewind_' . $round, [
+                    'checkpoint' => 'C1',
+                    'summary' => 'Completed batch ' . ($round + 1) . '.',
+                ]);
+            }
+        } elseif ($round === 0) {
             $require($parent === $rootParent && $callOutputs === [] && $summaries === []
                 && str_contains(json_encode($input), 'Original rewind task.'), 'Initial task input missing');
             $addCall('sample', 'sample_1', ['value' => 1]);

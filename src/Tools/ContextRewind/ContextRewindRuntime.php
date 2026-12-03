@@ -26,7 +26,7 @@ final class ContextRewindRuntime implements TaskRuntime
     /** @var array{checkpoint: string, summary: string}|null */
     private ?array $pending = null;
 
-    public function __construct(private readonly int $maxRewinds, string $description)
+    public function __construct(private readonly ?int $maxRewinds, string $description)
     {
         $this->tool = new CallbackTool(
             [$this, 'rewind'],
@@ -73,7 +73,7 @@ final class ContextRewindRuntime implements TaskRuntime
                 'Context checkpoint ' . $checkpoint . ' is not on the active path of this task.',
             );
         }
-        if ($this->rewinds >= $this->maxRewinds) {
+        if ($this->maxRewinds !== null && $this->rewinds >= $this->maxRewinds) {
             throw new RecoverableToolException(
                 'Context rewind limit (' . $this->maxRewinds . ') reached; continue without rewinding.',
             );

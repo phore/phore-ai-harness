@@ -369,6 +369,27 @@ final class DebugLoggingTest extends TestCase
         }
     }
 
+    public function testContextRewindIsUnlimitedByDefault(): void
+    {
+        $logger = new RecordingDebugLogger();
+        $context = new AiContext(options: [
+            'client' => $this->client('rewind-unlimited'),
+            'debug_log' => $logger,
+        ]);
+        $context->addToolSet(new ContextRewindToolSet());
+
+        self::assertSame('completed', $context->task('Original rewind task.')->status);
+        self::assertSame('r_6', $context->getResponseId());
+        self::assertSame(7, $logger->stats()->requests);
+        self::assertSame(6, $logger->stats()->tool_calls);
+        $events = array_values(array_filter(
+            $logger->events,
+            static fn (LogEvent $event): bool => $event->type === 'context_rewind',
+        ));
+        self::assertCount(6, $events);
+        self::assertSame(6, $events[5]->context['rewinds']);
+    }
+
     public function testContextRewindDoesNotResetCallbackRoundLimit(): void
     {
         $logger = new RecordingDebugLogger();
