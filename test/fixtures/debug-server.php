@@ -20,12 +20,13 @@ if (str_starts_with($scenario, 'finish-')) {
     $limit = match ($scenario) {
         'finish-complete', 'finish-missing' => 3,
         'finish-repeat' => 7,
-        'finish-batch-read', 'finish-invalid' => 1,
-        'finish-batch-mixed' => 2,
+        'finish-batch-ordered', 'finish-invalid' => 1,
+        'finish-batch-exclusive', 'finish-batch-error', 'finish-batch-result-error' => 2,
         default => 0,
     };
-    $parallel = $scenario === 'finish-batch-read'
-        || ($scenario === 'finish-batch-mixed' && $round === 0);
+    $errorBatch = in_array($scenario, ['finish-batch-error', 'finish-batch-result-error'], true);
+    $parallel = $errorBatch || in_array($scenario, ['finish-complete', 'finish-repeat', 'finish-batch-ordered'], true)
+        || ($scenario === 'finish-batch-exclusive' && $round === 0);
     if ($round > $limit || ($request['parallel_tool_calls'] ?? null) !== $parallel
         || ($request['text']['format']['name'] ?? null) !== 'TaskResultType'
         || ($request['text']['format']['strict'] ?? null) !== true
@@ -37,23 +38,49 @@ if (str_starts_with($scenario, 'finish-')) {
     $finishRound = match ($scenario) {
         'finish-complete' => 3,
         'finish-missing', 'finish-repeat' => -2,
-        'finish-batch-read', 'finish-invalid' => 1,
-        'finish-batch-mixed' => 2,
+        'finish-batch-ordered', 'finish-invalid' => 1,
+        'finish-batch-exclusive', 'finish-batch-error', 'finish-batch-result-error' => 2,
         default => 0,
     };
     $phase = 'commentary';
     $text = 'Work in progress ' . $round;
-    if ($scenario === 'finish-batch-read' && $round === 1) {
+    if (($scenario === 'finish-batch-ordered' || $errorBatch) && $round === 1) {
         $input = $request['input'] ?? [];
-        if (array_column($input, 'call_id') !== ['read_1', 'read_2']
-            || array_column($input, 'type') !== ['function_call_output', 'function_call_output']
-            || array_column($input, 'output') !== ['1', '2']) {
+        if (array_column($input, 'call_id') !== ['move_1', 'edit_2', 'delete_3']
+            || array_column($input, 'type') !== array_fill(0, 3, 'function_call_output')
+            || ($input[0]['output'] ?? null) !== '1') {
             http_response_code(400);
-            echo '{"error":{"message":"Read batch outputs missing"}}';
+            echo '{"error":{"message":"Ordered batch outputs missing"}}';
+            return;
+        }
+        if ($errorBatch) {
+            $error = json_decode($input[1]['output'], true);
+            $skipped = json_decode($input[2]['output'], true);
+            if (($error['ok'] ?? null) !== false
+                || ($skipped['ok'] ?? null) !== false
+                || ($skipped['status'] ?? null) !== 'skipped'
+                || ($skipped['failed_call_id'] ?? null) !== 'edit_2'
+                || ($skipped['failed_tool'] ?? null) !== 'edit') {
+                http_response_code(400);
+                echo '{"error":{"message":"Batch failure and skipped call must be reported"}}';
+                return;
+            }
+        } elseif (array_column($input, 'output') !== ['1', '2', '3']) {
+            http_response_code(400);
+            echo '{"error":{"message":"Ordered callbacks did not complete"}}';
             return;
         }
     }
-    if ($scenario === 'finish-batch-mixed' && $round === 1) {
+    if ($errorBatch && $round === 2) {
+        $input = $request['input'] ?? [];
+        if (array_column($input, 'call_id') !== ['edit_retry', 'delete_retry']
+            || array_column($input, 'output') !== ['4', '3']) {
+            http_response_code(400);
+            echo '{"error":{"message":"Retry must complete only the failed and skipped calls"}}';
+            return;
+        }
+    }
+    if ($scenario === 'finish-batch-exclusive' && $round === 1) {
         $input = $request['input'] ?? [];
         if (array_column($input, 'call_id') !== ['read_1', 'write_2']
             || array_column($input, 'type') !== ['function_call_output', 'function_call_output']
@@ -63,7 +90,7 @@ if (str_starts_with($scenario, 'finish-')) {
             return;
         }
     }
-    if ($scenario === 'finish-batch-mixed' && $round === 2) {
+    if ($scenario === 'finish-batch-exclusive' && $round === 2) {
         if (($request['input'][0]['call_id'] ?? null) !== 'write_retry'
             || ($request['input'][0]['output'] ?? null) !== '2') {
             http_response_code(400);
@@ -85,15 +112,20 @@ if (str_starts_with($scenario, 'finish-')) {
     } elseif ($scenario === 'finish-invalid' && $round === 0) {
         $text = '{"status":"completed","summary":"Invalid","blockers":["Missing input"]}';
         $phase = 'final_answer';
-    } elseif (in_array($scenario, ['finish-batch-read', 'finish-batch-mixed'], true) && $round === 0) {
-        $output[] = ['type' => 'function_call', 'name' => 'sample', 'call_id' => 'read_1', 'arguments' => '{"value":1}'];
-        $mixed = $scenario === 'finish-batch-mixed';
-        $output[] = [
-            'type' => 'function_call', 'name' => $mixed ? 'mutate' : 'sample',
-            'call_id' => $mixed ? 'write_2' : 'read_2', 'arguments' => '{"value":2}',
-        ];
+    } elseif (($scenario === 'finish-batch-ordered' || $errorBatch) && $round === 0) {
+        $output[] = ['type' => 'function_call', 'name' => 'move', 'call_id' => 'move_1', 'arguments' => '{"value":1}'];
+        $output[] = ['type' => 'function_call', 'name' => 'edit', 'call_id' => 'edit_2', 'arguments' => '{"value":2}'];
+        $output[] = ['type' => 'function_call', 'name' => 'delete', 'call_id' => 'delete_3', 'arguments' => '{"value":3}'];
         $text = '';
-    } elseif ($scenario === 'finish-batch-mixed' && $round === 1) {
+    } elseif ($errorBatch && $round === 1) {
+        $output[] = ['type' => 'function_call', 'name' => 'edit', 'call_id' => 'edit_retry', 'arguments' => '{"value":4}'];
+        $output[] = ['type' => 'function_call', 'name' => 'delete', 'call_id' => 'delete_retry', 'arguments' => '{"value":3}'];
+        $text = '';
+    } elseif ($scenario === 'finish-batch-exclusive' && $round === 0) {
+        $output[] = ['type' => 'function_call', 'name' => 'sample', 'call_id' => 'read_1', 'arguments' => '{"value":1}'];
+        $output[] = ['type' => 'function_call', 'name' => 'mutate', 'call_id' => 'write_2', 'arguments' => '{"value":2}'];
+        $text = '';
+    } elseif ($scenario === 'finish-batch-exclusive' && $round === 1) {
         $output[] = ['type' => 'function_call', 'name' => 'mutate', 'call_id' => 'write_retry', 'arguments' => '{"value":2}'];
         $text = '';
     } elseif (($scenario === 'finish-complete' && $round === 1)

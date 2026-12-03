@@ -19,10 +19,17 @@ Das Task-Beispiel steht unter [`examples/04-task.php`](../examples/04-task.php).
 Validierungen. `text()` bleibt für Antworten und Textgenerierung. Der
 Task-Loop endet erst mit einem validierten strukturierten Abschlussresultat.
 Die finale Response-ID ist ohne zusätzlichen Bestätigungsrequest fortsetzbar.
-Unabhängige `CallbackTool`-Aufrufe mit `readOnly: true` dürfen eine Modellrunde
-teilen. PHP führt sie sequenziell aus. Unzulässige Batches werden vollständig
-abgelehnt; danach gilt Single-Call-Modus. Ohne Abschluss wird automatisch
-weitergearbeitet.
+`CallbackTool`-Aufrufe mit bekannten Argumenten, einschließlich
+Schreiboperationen, dürfen standardmäßig eine Modellrunde teilen. PHP führt
+sie in der Reihenfolge der Response aus. `singleCall: true` erzwingt eine
+eigene Modellrunde. Unzulässige Batches werden vor der Ausführung abgelehnt;
+danach gilt Single-Call-Modus. Ein `RecoverableToolException` oder ein
+JSON-Resultat mit `ok: false` stoppt die nachfolgenden Calls des Batchs.
+Erfolgreiche und fehlgeschlagene Ergebnisse bleiben erhalten; nicht
+ausgeführte Calls erhalten `status: skipped` und die `failed_call_id`. Das
+Modell plant die verbleibenden Operationen neu, ohne erfolgreiche Änderungen
+zurückzurollen. Fatale Exceptions beenden den Task wie bisher. Ohne gültigen
+Abschluss wird automatisch weitergearbeitet.
 
 ```php
 use Phore\AiHarness\AiContext;

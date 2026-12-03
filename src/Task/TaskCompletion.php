@@ -109,11 +109,21 @@ final class TaskCompletion
         return new RecoverableToolException($reason . ' Call one tool at a time.');
     }
 
-    /** A novel successful callback is a progress heuristic, not proof of completed work. */
-    public function observeTool(string $name, string $arguments, string|array $output): void
+    /**
+     * Record progress and return false for an explicitly reported tool failure.
+     * A scalar false can be a valid result, but does not count as progress.
+     */
+    public function recordToolOutcome(string $name, string $arguments, string|array $output): bool
     {
-        if (is_string($output) && (str_starts_with(ltrim($output), '{"ok":false') || trim($output) === 'false')) {
-            return;
+        if (is_string($output)) {
+            $text = ltrim($output);
+            $result = str_starts_with($text, '{') ? json_decode($text, true) : null;
+            if (is_array($result) && ($result['ok'] ?? null) === false) {
+                return false;
+            }
+            if (trim($text) === 'false') {
+                return true;
+            }
         }
         $decoded = json_decode($arguments, true, 512, JSON_THROW_ON_ERROR);
         ksort($decoded);
@@ -122,6 +132,8 @@ final class TaskCompletion
             $this->seenCalls[$fingerprint] = true;
             $this->continuations = 0;
         }
+
+        return true;
     }
 
     /** @return list<array<string, mixed>> */

@@ -290,7 +290,7 @@ final class PhoreAi
     /**
      * Execute a task until a validated structured final result reports its outcome.
      * Missing or invalid results trigger up to three automatic continuations without
-     * novel successful callbacks. Independent read-only callbacks can share a round.
+     * novel successful callbacks. Ordered callback batches stop on reported errors.
      * The final response ID is resumable without a separate acknowledgement.
      * Other run modes are unchanged.
      *
@@ -331,21 +331,29 @@ final class PhoreAi
             $request = $request->withTools(...$this->tools);
         }
         if ($completion !== null) {
-            $readOnlyNames = array_keys(array_filter(
-                $this->callbackToolsByName(),
-                static fn (CallbackTool $tool): bool => $tool->readOnly,
+            $callbackTools = $this->callbackToolsByName();
+            $singleCallNames = array_keys(array_filter(
+                $callbackTools,
+                static fn (CallbackTool $tool): bool => $tool->singleCall,
             ));
-            $batchInstructions = $readOnlyNames === []
-                ? 'Call one tool at a time.'
-                : 'Batch independent calls to these read-only tools in one response when possible: '
-                    . implode(', ', $readOnlyNames)
-                    . '. All other tools must be called alone. Never batch dependent calls.';
+            $canBatch = count($callbackTools) > count($singleCallNames);
+            $batchInstructions = $canBatch
+                ? 'Batch tool calls whenever their arguments are known, including writes. '
+                    . 'PHP executes callbacks sequentially in the order returned. '
+                    . 'Order calls according to their side effects; wait for results needed to determine later arguments. '
+                    . 'After a reported error, remaining calls in the batch are skipped. '
+                    . 'Inspect all results, preserve successful work and retry only what remains.'
+                : 'Call one tool at a time.';
+            if ($canBatch && $singleCallNames !== []) {
+                $batchInstructions .= ' Call these tools alone in a separate response: '
+                    . implode(', ', $singleCallNames) . '.';
+            }
             $request = $request
                 ->withInstructions(Toolkit::appendInstructions(
                     $request->instructions, TaskCompletion::INSTRUCTIONS . ' ' . $batchInstructions,
                 ))
                 ->withOutputSchema(TaskCompletion::SCHEMA_NAME, TaskCompletion::SCHEMA)
-                ->withExtraBody(['parallel_tool_calls' => $readOnlyNames !== []]);
+                ->withExtraBody(['parallel_tool_calls' => $canBatch]);
         }
         $request = $this->applyOutputFormat($request, $this->outputFormat);
 
@@ -642,12 +650,11 @@ final class PhoreAi
             $calls[] = $item;
         }
 
-        // Nur explizit lesende Tools dürfen einen Batch bilden. Gemischte Batches
-        // vollständig ablehnen, bevor auch nur ein Callback Seiteneffekte auslösen kann.
+        // Explizite Einzelaufrufe erzwingen, bevor ein Batch Seiteneffekte auslöst.
         if ($completion !== null && count($calls) > 1) {
             $allowed = !$completion->requiresSingleCallMode();
             foreach ($calls as $item) {
-                $allowed = $allowed && $callbackTools[$item['name']]->readOnly;
+                $allowed = $allowed && !$callbackTools[$item['name']]->singleCall;
             }
             if (!$allowed) {
                 $names = array_column($calls, 'name');
@@ -665,14 +672,33 @@ final class PhoreAi
             }
         }
 
-        // Ein API-Batch bedeutet keine nebenläufige PHP-Ausführung.
+        // Die Reihenfolge gilt auch für Schreiboperationen; bei einem Fehler
+        // die übrigen Call-IDs beantworten, ohne deren Callbacks auszuführen.
         $toolOutputs = [];
+        $failedCall = null;
         foreach ($calls as $item) {
             $completion?->checkActive();
-            $output = $context === null
-                ? $this->invokeCallbackTool($callbackTools[$item['name']], $item['arguments'])
-                : $this->invokeLoggedCallback($callbackTools[$item['name']], $item['arguments'], $item['call_id'], $context);
-            $completion?->observeTool($item['name'], $item['arguments'], $output);
+            if ($failedCall !== null) {
+                $output = Toolkit::jsonEncode([
+                    'ok' => false,
+                    'status' => 'skipped',
+                    'failed_call_id' => $failedCall['call_id'],
+                    'failed_tool' => $failedCall['name'],
+                    'instruction' => 'Not executed. Inspect the failed result and replan remaining calls.',
+                ]);
+                $context?->emit('tool_skipped', [
+                    'tool' => $item['name'],
+                    'call_id' => $item['call_id'],
+                    'failed_call_id' => $failedCall['call_id'],
+                ], 'Callback skipped after failure of ' . $failedCall['name'] . '.', 'warning');
+            } else {
+                $output = $context === null
+                    ? $this->invokeCallbackTool($callbackTools[$item['name']], $item['arguments'])
+                    : $this->invokeLoggedCallback($callbackTools[$item['name']], $item['arguments'], $item['call_id'], $context);
+                if ($completion !== null && !$completion->recordToolOutcome($item['name'], $item['arguments'], $output)) {
+                    $failedCall = $item;
+                }
+            }
             $toolOutputs[] = [
                 'type' => 'function_call_output',
                 'call_id' => $item['call_id'],

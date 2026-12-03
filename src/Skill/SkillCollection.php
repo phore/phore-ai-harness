@@ -164,21 +164,18 @@ final class SkillCollection implements AiToolSet
                 fn (): string => $this->encode($this->list()),
                 'skill_list',
                 'List available skill names and descriptions.',
-                readOnly: true,
             ),
             new CallbackTool(
                 /** @param string $skill The exact skill name. */
                 fn (string $skill): string => $this->get($skill)->load(),
                 'skill_load',
                 'Read the complete SKILL.md for a named skill.',
-                readOnly: true,
             ),
             new CallbackTool(
                 /** @param string $skill The exact skill name. */
                 fn (string $skill): string => $this->encode($this->get($skill)->listFiles('references')),
                 'skill_list_references',
                 'List relative paths in the references/ directory of a skill.',
-                readOnly: true,
             ),
             new CallbackTool(
                 /**
@@ -192,14 +189,12 @@ final class SkillCollection implements AiToolSet
                     => $this->readResourcePage($skill, $path, $offset, $maxBytes),
                 'skill_read_reference',
                 'Read a reference page. Start with offset=0 and maxBytes=32768 (64 KiB maximum); continue at nextOffset until null for complete guidance.',
-                readOnly: true,
             ),
             new CallbackTool(
                 /** @param string $skill The exact skill name. */
                 fn (string $skill): string => $this->encode($this->get($skill)->listFiles('assets')),
                 'skill_list_assets',
                 'List available files under assets/ of a skill.',
-                readOnly: true,
             ),
             new CallbackTool(
                 /**
@@ -213,7 +208,6 @@ final class SkillCollection implements AiToolSet
                     => $this->readResourcePage($skill, $path, $offset, $maxBytes),
                 'skill_read_asset',
                 'Read an asset page. Start with offset=0 and maxBytes=32768 (64 KiB maximum). Binary pages are independently base64-encoded; continue at nextOffset until null.',
-                readOnly: true,
             ),
             new CallbackTool(
                 /** @param string $skill The exact skill name. */
@@ -225,7 +219,6 @@ final class SkillCollection implements AiToolSet
                 ]),
                 'skill_list_scripts',
                 'List executables under scripts/ and bin/ and whether execution is enabled.',
-                readOnly: true,
             ),
             new CallbackTool(
                 /**
