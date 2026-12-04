@@ -115,6 +115,12 @@ final class AiRequestSpooler
                         GlobalUsage::instance()->finish(
                             $context->usageCall, $response?->body ?? $context->streamContext?->completedBody, $failed,
                         );
+                        $this->client->traceCompletedCall(
+                            $curl, $context->rawRequest, $response, $failed,
+                            $context->streamContext?->headers ?? $context->headers,
+                            $context->streamContext?->rawBody ?? (string) curl_multi_getcontent($curl),
+                            $context->streamContext?->completedBody,
+                        );
                     }
 
                     if ($context->onResponse !== null) {
@@ -135,6 +141,7 @@ final class AiRequestSpooler
             foreach ($contexts as $context) {
                 // Other handles may already have completed when a user callback throws.
                 $body = $context->streamContext?->completedBody;
+                $response = null;
                 $failed = true;
                 try {
                     if ($context->stream) {
@@ -152,6 +159,12 @@ final class AiRequestSpooler
                     // Preserve the original exception while accounting for available usage.
                 }
                 GlobalUsage::instance()->finish($context->usageCall, $body, $failed);
+                $this->client->traceCompletedCall(
+                    $context->curl, $context->rawRequest, $response, $failed,
+                    $context->streamContext?->headers ?? $context->headers,
+                    $context->streamContext?->rawBody ?? (string) curl_multi_getcontent($context->curl),
+                    $body,
+                );
                 curl_multi_remove_handle($multi, $context->curl);
             }
             $this->queue = [];
@@ -183,7 +196,7 @@ final class AiRequestSpooler
             'onResponse' => $entry['onResponse'],
             'onError' => $entry['onError'],
             'headers' => [],
-            'rawBody' => '',
+            'rawRequest' => null,
             'streamContext' => $streamContext,
             'curl' => null,
         ];
@@ -197,10 +210,13 @@ final class AiRequestSpooler
                 true,
                 $context->streamContext->headers,
                 $this->client->createStreamWriteFunction($context->streamContext, $context->onEvent),
+                $context->rawRequest,
             );
         }
 
-        return $this->client->createCurlHandle($context->request, false, $context->headers);
+        return $this->client->createCurlHandle(
+            $context->request, false, $context->headers, rawRequest: $context->rawRequest,
+        );
     }
 
     private function executeMultiHandle(\CurlMultiHandle $multi): void

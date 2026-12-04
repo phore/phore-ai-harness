@@ -22,6 +22,7 @@ final class OpenAiClient
     public const DEFAULT_CONNECT_TIMEOUT = 10;
 
     private readonly string $apiKey;
+    private ?\Closure $afterCall = null;
 
     /**
      * @param array<string, string> $defaultHeaders
@@ -53,6 +54,28 @@ final class OpenAiClient
     }
 
     /**
+     * Return a client with an optional observer for completed Responses API calls.
+     *
+     * Called once per HTTP request, including tool-result rounds, streaming calls
+     * and failed responses. Receives the exact JSON request, the provider response
+     * (raw JSON or SSE), elapsed transport milliseconds and the failure flag.
+     * No request headers or credentials are passed. Payloads can contain private
+     * content; use only with an explicitly authorized sink. Observer failures
+     * do not replace the provider result or exception. Null disables the observer.
+     *
+     * @param callable(string, AiResponse, float, bool): void|null $afterCall
+     * @return self A clone; the original client remains unchanged.
+     * @example $client = $client->withAfterCall($traceSink);
+     * @see AiResponse::$rawBody
+     */
+    public function withAfterCall(?callable $afterCall): self
+    {
+        $client = clone $this;
+        $client->afterCall = $afterCall === null ? null : \Closure::fromCallable($afterCall);
+        return $client;
+    }
+
+    /**
      * Sends a non-streaming request to POST /v1/responses.
      */
     public function createResponse(AiRequest $request): AiResponse
@@ -63,8 +86,10 @@ final class OpenAiClient
         $response = null;
         $failed = true;
         $headers = [];
+        $rawRequest = null;
+        $rawBody = '';
         try {
-            $curl = $this->createCurlHandle($request, false, $headers);
+            $curl = $this->createCurlHandle($request, false, $headers, rawRequest: $rawRequest);
             $rawBody = curl_exec($curl);
             if ($rawBody === false) {
                 throw AiRequestException::fromCurlError('OpenAI request failed', curl_error($curl));
@@ -77,6 +102,11 @@ final class OpenAiClient
             return $response;
         } finally {
             $usage->finish($call, $response?->body, $failed);
+            if (isset($curl)) {
+                $this->traceCompletedCall(
+                    $curl, $rawRequest, $response, $failed, $headers, is_string($rawBody) ? $rawBody : '',
+                );
+            }
             unset($curl);
         }
     }
@@ -197,12 +227,14 @@ final class OpenAiClient
         $failed = true;
         $response = null;
         $context = $this->createStreamContext();
+        $rawRequest = null;
         try {
             $curl = $this->createCurlHandle(
                 $request,
                 true,
                 $context->headers,
                 $this->createStreamWriteFunction($context, $onEvent),
+                $rawRequest,
             );
             $result = curl_exec($curl);
             if ($result === false) {
@@ -218,6 +250,11 @@ final class OpenAiClient
             return $response;
         } finally {
             $usage->finish($call, $response?->body ?? $context->completedBody, $failed);
+            if (isset($curl)) {
+                $this->traceCompletedCall(
+                    $curl, $rawRequest, $response, $failed, $context->headers, $context->rawBody, $context->completedBody,
+                );
+            }
             unset($curl);
         }
     }
@@ -232,6 +269,7 @@ final class OpenAiClient
         bool $stream,
         array &$responseHeaders,
         ?callable $writeFunction = null,
+        ?string &$rawRequest = null,
     ): CurlHandle {
         AiRequest::$last = $request;
 
@@ -242,11 +280,12 @@ final class OpenAiClient
 
         $headers = $this->buildRequestHeaders($stream);
         $responseHeaders = [];
+        $rawRequest = Toolkit::jsonEncode($request->toArray($stream));
 
         $options = [
             CURLOPT_POST => true,
             CURLOPT_HTTPHEADER => $headers,
-            CURLOPT_POSTFIELDS => Toolkit::jsonEncode($request->toArray($stream)),
+            CURLOPT_POSTFIELDS => $rawRequest,
             CURLOPT_TIMEOUT => $this->timeout,
             CURLOPT_CONNECTTIMEOUT => $this->connectTimeout,
             CURLOPT_HEADERFUNCTION => function (CurlHandle $curl, string $line) use (&$responseHeaders): int {
@@ -264,6 +303,37 @@ final class OpenAiClient
         curl_setopt_array($curl, $options);
 
         return $curl;
+    }
+
+    /** @internal Also used by AiRequestSpooler for completed curl_multi handles. */
+    public function traceCompletedCall(
+        CurlHandle $curl,
+        ?string $rawRequest,
+        ?AiResponse $response,
+        bool $failed,
+        array $headers = [],
+        string $rawBody = '',
+        ?array $body = null,
+    ): void {
+        if ($this->afterCall === null || $rawRequest === null) {
+            return;
+        }
+
+        // Bei einem abgebrochenen Stream bleiben die empfangenen Bytes erhalten.
+        try {
+            $response ??= new AiResponse(
+                (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE),
+                $headers,
+                $body ?? $this->decodeJsonBody($rawBody),
+                $rawBody,
+            );
+            ($this->afterCall)(
+                $rawRequest, $response, curl_getinfo($curl, CURLINFO_TOTAL_TIME) * 1000, $failed,
+            );
+        } catch (\Throwable $error) {
+            // Trace-Fehler dürfen weder den Provider-Fehler noch eine Antwort ersetzen.
+            error_log('OpenAI afterCall observer failed: ' . $error::class);
+        }
     }
 
     /**
