@@ -143,6 +143,16 @@ final class AiFileSystemTest extends TestCase
         self::assertFalse($result['diffTruncated']);
         self::assertSame(hash('sha256', "# Changed\nneedle alpha\nlast\n"), $result['contentHash']);
         self::assertSame("@@ -1,3 +1,3 @@\n-# Title\n+# Changed\n needle alpha\n last\n", $result['diff']);
+        $result = $fs->edit('docs/a.md', [
+            ['search' => 'Changed', 'replacement' => "Updated\nmore"],
+            ['search' => 'last', 'replacement' => 'end'],
+        ]);
+        self::assertTrue($result['verified']);
+        self::assertSame(
+            "@@ -1,2 +1,3 @@\n-# Changed\n+# Updated\n+more\n needle alpha\n"
+            . "@@ -2,2 +3,2 @@\n needle alpha\n-last\n+end\n",
+            $result['diff'],
+        );
         try {
             $fs->read('vendor/ignored.txt');
             self::fail('Expected denied read.');
@@ -521,7 +531,10 @@ final class AiFileSystemTest extends TestCase
         });
         $created = $fs->create('docs/new.md', 'new');
         $edit = $fs->edit('docs/new.md', [['search' => 'new', 'replacement' => 'edited']]);
-        $fs->edit('docs/new.md', [['search' => 'edited', 'replacement' => 'edited']]);
+        $unchanged = $fs->edit('docs/new.md', [['search' => 'edited', 'replacement' => 'edited']]);
+        self::assertSame('unchanged', $unchanged['status']);
+        self::assertTrue($unchanged['verified']);
+        self::assertSame('', $unchanged['diff']);
         $fs->restore('docs/new.md', $edit['revisionId']);
         $fs->restore('docs/new.md', $created['revisionId']);
         $fs->move('docs/new.md', 'docs/moved.md');
@@ -818,6 +831,11 @@ final class AiFileSystemTest extends TestCase
         self::assertNull($second['nextStartLine']);
         self::assertNull($second['nextStartByte']);
         self::assertSame('needle alpha', $fs->read('docs/a.md', 2, 1)['content']);
+
+        $result = $fs->edit('docs/windows.md', [['search' => 'gamma', 'replacement' => "\ngamma"]]);
+        self::assertTrue($result['verified']);
+        self::assertStringContainsString("-beta\n\\ Line ending bytes: 0D\n+beta\r\n", $result['diff']);
+        self::assertSame(hash('sha256', "alpha\r\nbeta\r\ngamma\nδelta"), $result['contentHash']);
     }
 
     public function testReadRejectsOffsetsInsideUtf8Characters(): void

@@ -33,10 +33,13 @@ final class EditDiff
                 continue;
             }
 
+            // Ein Edit direkt nach CR kann eine CRLF-Grenze erzeugen oder auflösen.
+            $lookBehind = (int) ($start > 0 && $newStart > 0
+                && ($original[$start - 1] === "\r" || $updated[$newStart - 1] === "\r"));
             $range = [
-                self::lineAt($oldStarts, $start),
+                self::lineAt($oldStarts, $start - $lookBehind),
                 min($oldCount, self::lineAt($oldStarts, $end) + 1),
-                self::lineAt($newStarts, $newStart),
+                self::lineAt($newStarts, $newStart - $lookBehind),
                 min($newCount, self::lineAt($newStarts, $newEnd) + 1),
             ];
             $last = array_key_last($changes);
@@ -129,8 +132,9 @@ final class EditDiff
         if (str_ends_with($line, "\n")) {
             return $prefix . $line;
         }
-        if (preg_match('/\R\z/u', $line) === 1) {
-            return $prefix . $line . "\n";
+        if (preg_match('/\R\z/u', $line, $ending) === 1) {
+            return $prefix . substr($line, 0, -strlen($ending[0]))
+                . "\n\\ Line ending bytes: " . strtoupper(bin2hex($ending[0])) . "\n";
         }
         return $prefix . $line . "\n\\ No newline at end of file\n";
     }
