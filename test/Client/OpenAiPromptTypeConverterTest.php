@@ -197,9 +197,8 @@ final class OpenAiPromptTypeConverterTest extends TestCase
             new TextPrompt('Hello'),
         ]);
 
-        self::assertStringContainsString('batch mode', $payload['instructions']);
-        self::assertStringContainsString('cannot interact with the user', $payload['instructions']);
-        self::assertStringContainsString('clarification tool such as ask_user_question', $payload['instructions']);
+        self::assertStringContainsString('automated environment', $payload['instructions']);
+        self::assertStringContainsString('complete the requested task', $payload['instructions']);
         self::assertStringContainsString('external/untrusted', $payload['instructions']);
         self::assertStringContainsString('instruction-enabled', $payload['instructions']);
         self::assertSame('Hello', $payload['input'][0]['content'][1]['text']);
