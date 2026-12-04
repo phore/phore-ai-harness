@@ -60,8 +60,8 @@ final class OpenAiClient
      * and failed responses. Receives the exact JSON request, the provider response
      * (raw JSON or SSE), elapsed transport milliseconds and the failure flag.
      * No request headers or credentials are passed. Payloads can contain private
-     * content; use only with an explicitly authorized sink. Observer failures
-     * do not replace the provider result or exception. Null disables the observer.
+     * content; use only with an explicitly authorized sink. Null disables the observer.
+     * Observer exceptions propagate to the caller.
      *
      * @param callable(string, AiResponse, float, bool): void|null $afterCall
      * @return self A clone; the original client remains unchanged.
@@ -320,20 +320,15 @@ final class OpenAiClient
         }
 
         // Bei einem abgebrochenen Stream bleiben die empfangenen Bytes erhalten.
-        try {
-            $response ??= new AiResponse(
-                (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE),
-                $headers,
-                $body ?? $this->decodeJsonBody($rawBody),
-                $rawBody,
-            );
-            ($this->afterCall)(
-                $rawRequest, $response, curl_getinfo($curl, CURLINFO_TOTAL_TIME) * 1000, $failed,
-            );
-        } catch (\Throwable $error) {
-            // Trace-Fehler dürfen weder den Provider-Fehler noch eine Antwort ersetzen.
-            error_log('OpenAI afterCall observer failed: ' . $error::class);
-        }
+        $response ??= new AiResponse(
+            (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE),
+            $headers,
+            $body ?? $this->decodeJsonBody($rawBody),
+            $rawBody,
+        );
+        ($this->afterCall)(
+            $rawRequest, $response, curl_getinfo($curl, CURLINFO_TOTAL_TIME) * 1000, $failed,
+        );
     }
 
     /**

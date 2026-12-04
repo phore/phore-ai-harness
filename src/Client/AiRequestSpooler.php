@@ -109,7 +109,6 @@ final class AiRequestSpooler
 
                         $response = $this->responseFromContext($curl, $context);
                         $this->client->assertSuccessfulResponse($response);
-                        $responses[$context->index] = $response;
                         $failed = $context->stream && ($context->streamContext->failed || $context->streamContext->completedBody === null);
                     } finally {
                         GlobalUsage::instance()->finish(
@@ -123,6 +122,7 @@ final class AiRequestSpooler
                         );
                     }
 
+                    $responses[$context->index] = $response;
                     if ($context->onResponse !== null) {
                         ($context->onResponse)($response, $context->index);
                     }
@@ -138,6 +138,7 @@ final class AiRequestSpooler
                 }
             }
         } finally {
+            $traceError = null;
             foreach ($contexts as $context) {
                 // Other handles may already have completed when a user callback throws.
                 $body = $context->streamContext?->completedBody;
@@ -159,16 +160,25 @@ final class AiRequestSpooler
                     // Preserve the original exception while accounting for available usage.
                 }
                 GlobalUsage::instance()->finish($context->usageCall, $body, $failed);
-                $this->client->traceCompletedCall(
-                    $context->curl, $context->rawRequest, $response, $failed,
-                    $context->streamContext?->headers ?? $context->headers,
-                    $context->streamContext?->rawBody ?? (string) curl_multi_getcontent($context->curl),
-                    $body,
-                );
-                curl_multi_remove_handle($multi, $context->curl);
+                // Auch bei Trace-Fehlern die übrigen Handles und Usage abschließen.
+                try {
+                    $this->client->traceCompletedCall(
+                        $context->curl, $context->rawRequest, $response, $failed,
+                        $context->streamContext?->headers ?? $context->headers,
+                        $context->streamContext?->rawBody ?? (string) curl_multi_getcontent($context->curl),
+                        $body,
+                    );
+                } catch (Throwable $error) {
+                    $traceError ??= $error;
+                } finally {
+                    curl_multi_remove_handle($multi, $context->curl);
+                }
             }
             $this->queue = [];
             curl_multi_close($multi);
+            if ($traceError !== null) {
+                throw $traceError;
+            }
         }
 
         if ($firstUnhandledError !== null) {

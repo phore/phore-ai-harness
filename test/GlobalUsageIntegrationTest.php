@@ -98,6 +98,32 @@ final class GlobalUsageIntegrationTest extends TestCase
         self::assertSame(0, $stats['pendingRequests']);
     }
 
+    public function testAfterCallExceptionPropagates(): void
+    {
+        $original = new \RuntimeException('trace sink failed');
+        $client = $this->client('text')->withAfterCall(
+            static function () use ($original): void {
+                throw $original;
+            },
+        );
+        $request = AiRequest::text('gpt-5-mini', 'test');
+        $spooler = (new AiRequestSpooler($client))->add($request);
+        foreach ([
+            static fn () => $client->createResponse($request),
+            static fn () => $client->streamResponse($request, static function (array $event): void {}),
+            static fn () => $spooler->run(),
+        ] as $call) {
+            try {
+                $call();
+                self::fail('Expected trace sink exception.');
+            } catch (\RuntimeException $error) {
+                self::assertSame($original, $error);
+            }
+        }
+        self::assertSame([], $spooler->run());
+        self::assertSame(0, get_ai_usage_stats()['pendingRequests']);
+    }
+
     public function testHttpFailureAndMissingUsageCountOnce(): void
     {
         $before = get_ai_usage_stats();
