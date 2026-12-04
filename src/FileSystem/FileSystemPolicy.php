@@ -17,7 +17,7 @@ final readonly class FileSystemPolicy
      * @param list<string> $movable Virtual-path allowlist for both move endpoints.
      * @param list<string> $writeIgnore Paths and descendants excluded from all mutations.
      * @param bool $literalWritePaths Treat mutation allowlists as exact paths rather than globs.
-     * @param int $maxOutputBytes Maximum serialized JSON bytes for list, grep and read; at least 1024.
+     * @param int $maxOutputBytes Maximum serialized JSON bytes for list, grep, read and edit; at least 1024.
      * @param int $maxSearchLineBytes Maximum UTF-8 bytes displayed per grep line; at least 4.
      * @throws InvalidArgumentException For an output budget too small to make progress.
      */

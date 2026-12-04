@@ -138,7 +138,11 @@ final class AiFileSystemTest extends TestCase
         });
         $fs->read('docs/a.md', 2, 1);
         $fs->grep('needle', 'docs');
-        $fs->edit('docs/a.md', [['search' => 'Title', 'replacement' => 'Changed']]);
+        $result = $fs->edit('docs/a.md', [['search' => 'Title', 'replacement' => 'Changed']]);
+        self::assertTrue($result['verified']);
+        self::assertFalse($result['diffTruncated']);
+        self::assertSame(hash('sha256', "# Changed\nneedle alpha\nlast\n"), $result['contentHash']);
+        self::assertSame("@@ -1,3 +1,3 @@\n-# Title\n+# Changed\n needle alpha\n last\n", $result['diff']);
         try {
             $fs->read('vendor/ignored.txt');
             self::fail('Expected denied read.');
@@ -298,6 +302,13 @@ final class AiFileSystemTest extends TestCase
             self::assertStringContainsString('not editable', $error->getMessage());
         }
 
+        $writeOnly = new AiFileSystem($this->root, context: $context, id: 'write-only',
+            policy: new FileSystemPolicy(searchable: [], editable: ['docs/a.md']));
+        $result = $writeOnly->edit('docs/a.md', [['search' => 'Title', 'replacement' => 'Changed']]);
+        self::assertTrue($result['verified']);
+        self::assertNull($result['diff']);
+        self::assertNull($result['contentHash']);
+
         $binary = new AiFileSystem(context: $context, id: 'binary');
         $binary->addFile($this->root . '/binary.bin');
 
@@ -312,7 +323,7 @@ final class AiFileSystemTest extends TestCase
             $this->root,
             context: $context,
             id: 'lifecycle',
-            policy: new FileSystemPolicy(creatable: ['docs/*'], deletable: ['docs/*']),
+            policy: new FileSystemPolicy(creatable: ['docs/*'], deletable: ['docs/*'], maxOutputBytes: 1024),
         );
 
         $events = [];
@@ -365,12 +376,18 @@ final class AiFileSystemTest extends TestCase
         }
         self::assertSame("created\n", file_get_contents($this->root . '/docs/generated.txt'));
 
+        $rewritten = "rewritten\n" . str_repeat('ä', 800);
         $result = $toolSet->editFile('lifecycle', $path, [[
             'search' => null,
-            'replacement' => "rewritten\n",
+            'replacement' => $rewritten,
         ]]);
         self::assertSame('applied', $result['status']);
-        self::assertSame("rewritten\n", file_get_contents($this->root . '/docs/generated.txt'));
+        self::assertTrue($result['verified']);
+        self::assertTrue($result['diffTruncated']);
+        self::assertStringContainsString('-created', $result['diff']);
+        self::assertSame(hash('sha256', $rewritten), $result['contentHash']);
+        self::assertLessThanOrEqual(1024, strlen(Toolkit::jsonEncode($result)));
+        self::assertSame($rewritten, file_get_contents($this->root . '/docs/generated.txt'));
         self::assertCount(6, $events);
     }
 

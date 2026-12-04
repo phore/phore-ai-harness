@@ -16,16 +16,18 @@ final class TextEditEngine
      * An empty list is a no-op. Validation finishes before any replacement.
      *
      * @param list<array{search: string|null, replacement: string}> $edits
+     * @param list<array{int, int, string, int}>|null $appliedRanges Optional validated original byte ranges, replacement and edit number.
      * @throws InvalidArgumentException For malformed, ambiguous or overlapping edits.
      * @example TextEditEngine::applyEdits('Hello world', [['search' => 'world', 'replacement' => 'team']]);
      * @see apply()
      */
-    public static function applyEdits(string $original, array $edits): string
+    public static function applyEdits(string $original, array $edits, ?array &$appliedRanges = null): string
     {
         if (!array_is_list($edits)) {
             throw new InvalidArgumentException('edits must be a list.');
         }
         if ($edits === []) {
+            $appliedRanges = [];
             return $original;
         }
         $searches = [];
@@ -38,7 +40,7 @@ final class TextEditEngine
             $searches[] = $edit['search'];
             $replacements[] = $edit['replacement'];
         }
-        return self::apply($original, $searches, $replacements);
+        return self::apply($original, $searches, $replacements, $appliedRanges);
     }
 
     /**
@@ -49,12 +51,17 @@ final class TextEditEngine
      *
      * @param list<string|null> $searches
      * @param list<string> $replacements Empty strings delete the selected text.
+     * @param list<array{int, int, string, int}>|null $appliedRanges Optional validated original byte ranges, replacement and edit number.
      * @throws InvalidArgumentException For invalid lists, searches or replacements.
      * @example TextEditEngine::apply('A B', ['A', 'B'], ['B', 'C']); // 'B C'
      * @see applyEdits()
      */
-    public static function apply(string $original, array $searches, array $replacements): string
-    {
+    public static function apply(
+        string $original,
+        array $searches,
+        array $replacements,
+        ?array &$appliedRanges = null,
+    ): string {
         // Zuerst Form und Typen pruefen, auch beim vollstaendigen Neuschreiben.
         if (!array_is_list($searches) || !array_is_list($replacements) || $searches === []
             || count($searches) !== count($replacements)) {
@@ -69,6 +76,7 @@ final class TextEditEngine
             if (count($searches) !== 1) {
                 throw new InvalidArgumentException('A full rewrite (search = null) must be the only edit.');
             }
+            $appliedRanges = [[0, strlen($original), $replacements[0], 1]];
             return $replacements[0];
         }
 
@@ -106,6 +114,7 @@ final class TextEditEngine
             [$start, $end, $replacement] = $ranges[$index];
             $result = substr($result, 0, $start) . $replacement . substr($result, $end);
         }
+        $appliedRanges = $ranges;
         return $result;
     }
 }
