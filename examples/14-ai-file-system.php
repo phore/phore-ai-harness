@@ -60,8 +60,7 @@ $result = $context->task(
     . 'Do not edit architecture.md.',
     options: ['debug_log' => true],
 );
-echo $result->status . ': ' . $result->summary . PHP_EOL;
-print_r($result->blockers);
+echo $result->summary . PHP_EOL;
 
 // Export the actual mutations independently of the AI's textual response.
 $changes = $fileSystem->getChangeSet();

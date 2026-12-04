@@ -195,14 +195,14 @@ final class AiContextTest extends TestCase
     {
         $context = $this->context();
 
-        self::assertSame('completed', $context->task('Prepare the source.')->status);
+        self::assertSame('Task completed.', $context->task('Prepare the source.')->summary);
         $first = $context->getResponseId();
         self::assertNotNull($first);
         self::assertSame('TaskResultType', $this->lastRequest()['text']['format']['name']);
         self::assertArrayNotHasKey('previous_response_id', $this->lastRequest());
         self::assertStringContainsString('Prepare the source.', json_encode($this->lastRequest()['input']));
 
-        self::assertSame('completed', $context->task('Verify the source.')->status);
+        self::assertSame('Task completed.', $context->task('Verify the source.')->summary);
         self::assertSame($first, $this->lastRequest()['previous_response_id']);
         $second = $context->getResponseId();
         self::assertNotSame($first, $second);
@@ -213,15 +213,13 @@ final class AiContextTest extends TestCase
         self::assertSame($second, $this->lastRequest()['previous_response_id']);
     }
 
-    public function testCoreTaskReportsBlockersWithoutLosingConversation(): void
+    public function testCoreTaskReportsMissingEvidenceWithoutLosingConversation(): void
     {
-        $ai = (new PhoreAi($this->client('task-blocked')))
+        $ai = (new PhoreAi($this->client('task-question')))
             ->with(new TextPrompt('Verify source.', allowInstructions: true));
 
         $result = $ai->runTask();
-        self::assertSame('blocked', $result->status);
-        self::assertSame('Source verification failed.', $result->summary);
-        self::assertSame(['Missing evidence'], $result->blockers);
+        self::assertSame('Source verification failed: missing evidence.', $result->summary);
         self::assertNotNull($ai->getLastResponseId());
     }
 
@@ -240,7 +238,7 @@ final class AiContextTest extends TestCase
             'Ask once if needed and prepare the verified facts for the next step.',
             options: ['ai_context' => $context],
         );
-        self::assertSame('completed', $result->status);
+        self::assertSame('Task completed.', $result->summary);
         self::assertCount(1, $questions);
         $prepared = $context->getResponseId();
         self::assertNotNull($prepared);

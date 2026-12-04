@@ -4,17 +4,11 @@ declare(strict_types=1);
 
 namespace Phore\AiHarness\Result;
 
-/** Explicit model-reported task outcome, independent of provider response status. */
+/** Final task response; returning it ends the run without asserting semantic success. */
 final readonly class TaskResultType
 {
-    /**
-     * @param 'completed'|'partial'|'blocked' $status
-     * @param list<string> $blockers Remaining work or missing prerequisites.
-     */
     public function __construct(
-        public string $status,
         public string $summary,
-        public array $blockers,
     ) {
     }
 }

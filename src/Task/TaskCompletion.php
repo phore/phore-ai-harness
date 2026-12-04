@@ -20,36 +20,16 @@ final class TaskCompletion
     public const SCHEMA = [
         'type' => 'object',
         'properties' => [
-            'status' => [
-                'type' => 'string',
-                'enum' => ['completed', 'partial', 'blocked'],
-                'description' => 'completed: all required work succeeded; partial: some required work is blocked; blocked: no required work could proceed.',
-            ],
             'summary' => [
                 'type' => 'string',
-                'description' => 'Actual results in the user language.',
-            ],
-            'blockers' => [
-                'type' => 'array',
-                'items' => ['type' => 'string'],
-                'description' => 'Concrete obstacles preventing further execution, '
-                    . 'not merely unfinished work; empty only for completed.',
+                'description' => 'Final response in the user language.',
             ],
         ],
-        'required' => ['status', 'summary', 'blockers'],
+        'required' => ['summary'],
         'additionalProperties' => false,
     ];
-    public const INSTRUCTIONS = 'Before side effects, determine the full requested scope and required checks. '
-        . 'Resolve uncertainties from context and tools; group essential scope or permission questions before writing. '
-        . 'If answers are essential for safe execution of the task and no clarification tool is available, '
-        . 'return blocked with the questions before writing. '
-        . 'Track pending subtasks and keep using tools until each is done or concretely blocked. '
-        . 'A successful tool call or intermediate result is not task completion. '
-        . 'Isolate unexpected blockers, complete independent permitted work and avoid routine confirmations. '
-        . 'Before final JSON, check the entire original request once, including required validations. '
-        . 'Unfinished executable work is not a blocker. Report only actual blockers. '
-        . 'Return completed only when all required work is done; report unavailable optional checks in the summary. '
-        . 'Stop immediately when done; do not repeat successful work without a concrete reason.';
+    public const INSTRUCTIONS = 'You are an assistant running in an automated environment. '
+        . 'Use the available tools to inspect and modify files and complete the requested task.';
     private const MAX_CONTINUATIONS = 3;
 
     public ?TaskResultType $result = null;
@@ -65,7 +45,7 @@ final class TaskCompletion
         $this->beforeRequest = $beforeRequest === null ? null : Closure::fromCallable($beforeRequest);
     }
 
-    /** Accept only an explicit, semantically valid final result without open callbacks. */
+    /** Accept only a valid final response without open callbacks. */
     public function acceptFinal(AiResponse $response): bool
     {
         try {
@@ -73,23 +53,12 @@ final class TaskCompletion
         } catch (\JsonException) {
             return false;
         }
-        if (!$value instanceof \stdClass || count(get_object_vars($value)) !== 3
-            || !is_string($value->status ?? null)
-            || !in_array($value->status, ['completed', 'partial', 'blocked'], true)
-            || !is_string($value->summary ?? null) || trim($value->summary) === ''
-            || !is_array($value->blockers ?? null) || !array_is_list($value->blockers)) {
-            return false;
-        }
-        foreach ($value->blockers as $blocker) {
-            if (!is_string($blocker) || trim($blocker) === '') {
-                return false;
-            }
-        }
-        if (($value->status === 'completed') !== ($value->blockers === [])) {
+        if (!$value instanceof \stdClass || count(get_object_vars($value)) !== 1
+            || !is_string($value->summary ?? null) || trim($value->summary) === '') {
             return false;
         }
 
-        $this->result = new TaskResultType($value->status, $value->summary, $value->blockers);
+        $this->result = new TaskResultType($value->summary);
         return true;
     }
 
@@ -159,14 +128,13 @@ final class TaskCompletion
             'attempt' => $this->continuations,
             'limit' => self::MAX_CONTINUATIONS,
             'response_id' => $responseId,
-        ], 'Continuing unfinished task.', 'info');
+        ], 'Requesting valid final response.', 'info');
         // Kein erneuter User-Auftrag und keine Wiederholung des gesamten Inputs.
         return [[
             'role' => 'developer',
             'content' => [[
                 'type' => 'input_text',
-                'text' => 'Check the entire original request. Continue any pending executable work; '
-                    . 'otherwise return a valid final JSON result with the actual outcome.',
+                'text' => 'Use the available tools as needed and return your final response in the required format.',
             ]],
         ]];
     }

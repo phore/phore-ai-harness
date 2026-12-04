@@ -39,7 +39,7 @@ if (str_starts_with($scenario, 'rewind-')) {
     $hasRewind = in_array('context_rewind', $toolNames, true);
     $format = $request['text']['format']['name'] ?? null;
     $round = 0;
-    $final = '{"status":"completed","summary":"Rewind completed.","blockers":[]}';
+    $final = '{"summary":"Rewind completed."}';
     $text = $final;
     $phase = 'final_answer';
 
@@ -252,18 +252,13 @@ if (str_starts_with($scenario, 'rewind-')) {
         }
     }
     if ($round === $finishRound) {
-        $status = match ($scenario) {
-            'finish-partial' => 'partial',
-            'finish-blocked' => 'blocked',
-            default => 'completed',
-        };
         $text = json_encode([
-            'status' => $status, 'summary' => 'Task report',
-            'blockers' => $status === 'completed' ? [] : ['Missing input'],
+            'summary' => $scenario === 'finish-question'
+                ? 'Missing input: please supply the source.' : 'Task report',
         ], JSON_THROW_ON_ERROR);
         $phase = 'final_answer';
     } elseif ($scenario === 'finish-invalid' && $round === 0) {
-        $text = '{"status":"completed","summary":"Invalid","blockers":["Missing input"]}';
+        $text = '{"status":"blocked","summary":"Invalid","blockers":["Missing input"]}';
         $phase = 'final_answer';
     } elseif (($scenario === 'finish-batch-ordered' || $errorBatch) && $round === 0) {
         $output[] = ['type' => 'function_call', 'name' => 'move', 'call_id' => 'move_1', 'arguments' => '{"value":1}'];

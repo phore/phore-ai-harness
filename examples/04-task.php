@@ -24,24 +24,18 @@ $context = new AiContext(prompts: [
 ]);
 
 // Use task() for multi-step tool work. Intermediate text does not end the run.
-// A validated final result reports completed, partial or blocked; missing completion raises an exception.
+// A valid final response ends the run; missing completion raises an exception.
 $result = $context->task(
     'Lade CASE-42, werte die Fakten aus und prüfe mögliche Ursachen. '
-    . 'Kennzeichne fehlende Belege und schließe alle unabhängigen Prüfschritte ab.',
+    . 'Kennzeichne fehlende Belege.',
     options: ['debug_log' => true],
 );
-echo $result->status . ': ' . $result->summary . PHP_EOL;
-foreach ($result->blockers as $blocker) {
-    echo 'Open: ' . $blocker . PHP_EOL;
-}
+echo $result->summary . PHP_EOL;
 
 // A later request can use the completed conversation state.
-if ($result->status === 'completed') {
+$cause = $context->text('Was ist nach aktuellem Stand die wahrscheinlichste Ursache?');
+$urgent = $context->yesNo('Muss der Fall anhand der vorliegenden Informationen sofort eskaliert werden?');
+$nextStep = $context->text('Welchen nächsten technischen Prüfschritt würdest du durchführen?');
 
-    $cause = $context->text('Was ist nach aktuellem Stand die wahrscheinlichste Ursache?');
-    $urgent = $context->yesNo('Muss der Fall anhand der vorliegenden Informationen sofort eskaliert werden?');
-    $nextStep = $context->text('Welchen nächsten technischen Prüfschritt würdest du durchführen?');
-
-    echo $cause . PHP_EOL . $nextStep . PHP_EOL;
-    var_dump($urgent);
-}
+echo $cause . PHP_EOL . $nextStep . PHP_EOL;
+var_dump($urgent);

@@ -17,9 +17,7 @@ $result = phore_ai_task([
     FilePrompt::fromFile('/path/to/File.pdf'),
     new WebAccessTool(),
 ], options: ['ai_context' => 'article-review']);
-if ($result->status !== 'completed') {
-    throw new RuntimeException($result->summary . ': ' . implode('; ', $result->blockers));
-}
+echo $result->summary . PHP_EOL;
 
 $correct = phore_ai_yes_no(
     'Stimmen die zentralen Aussagen des zuvor geprüften Artikels?',
@@ -41,9 +39,7 @@ $context = new AiContext(prompts: [
 ]);
 
 $result = $context->task('Prüfe die Aussagen der Datei mit aktuellen Quellen im Web.');
-if ($result->status !== 'completed') {
-    throw new RuntimeException($result->summary . ': ' . implode('; ', $result->blockers));
-}
+echo $result->summary . PHP_EOL;
 $context->setCheckpoint('verified');
 
 $correct = $context->yesNo('Stimmen die zentralen Aussagen des zuvor geprüften Artikels?');
