@@ -10,6 +10,13 @@ $followUp = is_array($input) && ($input[0]['type'] ?? null) === 'function_call_o
 $lastCall = $followUp ? $input[0]['call_id'] : null;
 $toolOutput = $followUp ? json_decode($input[0]['output'], true) : null;
 $tools = array_column($request['tools'] ?? [], null, 'name');
+// Der Fixture nutzt die erlaubten Namen auch für zuvor deklarierte Tools.
+$choice = $request['tool_choice'] ?? null;
+if (is_array($choice) && ($choice['type'] ?? null) === 'allowed_tools') {
+    $tools = array_column($choice['tools'], null, 'name');
+} elseif ($choice === 'none') {
+    $tools = [];
+}
 $hasImage = in_array('image_generation', array_column($request['tools'] ?? [], 'type'), true);
 $format = $request['text']['format'] ?? null;
 $output = [];

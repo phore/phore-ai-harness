@@ -317,7 +317,7 @@ final class AiContextTest extends TestCase
         self::assertSame($latestResponse, $export['state']['responseId']);
         self::assertNull($export['state']['skillCatalogHash']);
         self::assertSame(
-            [['name' => 'prepared', 'responseId' => $checkpointResponse, 'skillCatalogHash' => null]],
+            [['name' => 'prepared', 'responseId' => $checkpointResponse, 'skillCatalogHash' => null, 'toolDefinitionHashes' => []]],
             $export['state']['checkpoints'],
         );
         self::assertStringNotContainsString('Stable session prompt.', $json);
@@ -836,6 +836,108 @@ final class AiContextTest extends TestCase
         self::assertSame($parent, $second['previous_response_id']);
         self::assertStringNotContainsString('Persistent briefing', json_encode($second['input']));
         self::assertContains('web_search_preview', array_column($second['tools'] ?? [], 'type'));
+    }
+
+    public function testFunctionDefinitionsAreSentOnceAcrossCallbackRoundsAndOperations(): void
+    {
+        $requests = [];
+        $context = new AiContext(
+            prompts: [
+                new CallbackTool(
+                    static function (string $question) use (&$requests): string {
+                        $requests[] = get_last_ai_response()->body['fixture_request'];
+                        return 'Proceed.';
+                    },
+                    'ask_user_question',
+                ),
+                new WebAccessTool(),
+            ],
+            options: ['client' => $this->client('ask'), 'model' => 'gpt-6.2-sol'],
+        );
+
+        $context->text('First operation.');
+        $root = $requests[0];
+        self::assertSame('additional_tools', $root['input'][0]['type']);
+        self::assertSame('developer', $root['input'][0]['role']);
+        self::assertSame(['ask_user_question'], array_column($root['input'][0]['tools'], 'name'));
+        self::assertSame(['web_search_preview'], array_column($root['tools'], 'type'));
+
+        $followUp = $this->lastRequest();
+        self::assertSame(['function_call_output'], array_column($followUp['input'], 'type'));
+        self::assertSame($root['tools'], $followUp['tools']);
+        self::assertSame($root['tool_choice'], $followUp['tool_choice']);
+        self::assertSame(['ask_user_question'], array_column($followUp['tool_choice']['tools'], 'name'));
+
+        $parent = $context->getResponseId();
+        $context->text('Second operation.');
+        self::assertSame($parent, $requests[1]['previous_response_id']);
+        self::assertNotContains('additional_tools', array_column($requests[1]['input'], 'type'));
+        self::assertSame($root['tool_choice'], $requests[1]['tool_choice']);
+        self::assertSame(['function_call_output'], array_column($this->lastRequest()['input'], 'type'));
+    }
+
+    public function testToolDefinitionsFollowCheckpointImportAndOperationScope(): void
+    {
+        $stable = new CallbackTool(static fn (string $value): string => $value, 'stable');
+        $initial = new CallbackTool(static fn (string $value): string => $value, 'temporary', 'Initial.');
+        $changed = new CallbackTool(static fn (string $value): string => $value, 'temporary', 'Changed.');
+        $options = ['client' => $this->client(), 'model' => 'gpt-6.2-sol'];
+        $context = new AiContext(prompts: [$stable], options: $options);
+
+        $context->setCheckpoint('empty')->text(['Start.', $initial]);
+        self::assertSame(['stable', 'temporary'], array_column($this->lastRequest()['input'][0]['tools'], 'name'));
+        self::assertArrayNotHasKey('tools', $this->lastRequest());
+        $context->setCheckpoint('registered');
+
+        $context->text('Only the prepared tool.');
+        self::assertNotContains('additional_tools', array_column($this->lastRequest()['input'], 'type'));
+        self::assertSame([['type' => 'function', 'name' => 'stable']], $this->lastRequest()['tool_choice']['tools']);
+
+        $context->text(['Use the unchanged tool again.', $initial]);
+        self::assertNotContains('additional_tools', array_column($this->lastRequest()['input'], 'type'));
+        $context->text(['Use the revised tool.', $changed]);
+        self::assertSame(['temporary'], array_column($this->lastRequest()['input'][0]['tools'], 'name'));
+        self::assertStringStartsWith('Changed.', $this->lastRequest()['input'][0]['tools'][0]['description']);
+
+        $restored = (new AiContext(prompts: [$stable], options: $options))->importState($context->exportState());
+        $restored->text(['Resume updated tool.', $changed]);
+        self::assertNotContains('additional_tools', array_column($this->lastRequest()['input'], 'type'));
+        $restored->rollback('registered')->text(['Branch with revised tool.', $changed]);
+        self::assertSame(['temporary'], array_column($this->lastRequest()['input'][0]['tools'], 'name'));
+        $restored->rollback('empty')->text('New root.');
+        self::assertSame(['stable'], array_column($this->lastRequest()['input'][0]['tools'], 'name'));
+        self::assertArrayNotHasKey('previous_response_id', $this->lastRequest());
+
+        // Bei einer nackten Response-ID muss die Registrierung einmal erneuert werden.
+        $resumed = (new AiContext(prompts: [$stable], options: $options))->resumeFromResponseId($context->getResponseId());
+        $resumed->text('Resume without state.');
+        self::assertSame(['stable'], array_column($this->lastRequest()['input'][0]['tools'], 'name'));
+        self::assertSame([['type' => 'function', 'name' => 'stable']], $this->lastRequest()['tool_choice']['tools']);
+        $resumed->text('Continue.');
+        self::assertNotContains('additional_tools', array_column($this->lastRequest()['input'], 'type'));
+    }
+
+    public function testRemovedOperationToolsAreDisabledAndFailedRequestsDoNotAdvanceDefinitions(): void
+    {
+        $tool = new CallbackTool(static fn (string $value): string => $value, 'temporary');
+        $context = new AiContext(options: ['client' => $this->client('request-failure'), 'model' => 'gpt-6.2-sol']);
+        $context->text('Start without tools.');
+        $parent = $context->getResponseId();
+        try {
+            $context->text(['fail-now', $tool]);
+            self::fail('Expected request failure.');
+        } catch (AiRequestException) {
+            self::assertSame($parent, $context->getResponseId());
+        }
+
+        $context->text(['Register after failure.', $tool]);
+        self::assertSame(['temporary'], array_column($this->lastRequest()['input'][0]['tools'], 'name'));
+        $context->text('No tools now.');
+        self::assertSame('none', $this->lastRequest()['tool_choice']);
+        self::assertArrayNotHasKey('tools', $this->lastRequest());
+        $context->text(['Reuse the declared tool.', $tool]);
+        self::assertNotContains('additional_tools', array_column($this->lastRequest()['input'], 'type'));
+        self::assertSame([['type' => 'function', 'name' => 'temporary']], $this->lastRequest()['tool_choice']['tools']);
     }
 
     public function testContextToolsAreAvailableAcrossAllOperationsIncludingStructPatching(): void

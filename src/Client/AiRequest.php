@@ -6,6 +6,7 @@ namespace Phore\AiHarness\Client;
 
 use InvalidArgumentException;
 use Phore\AiHarness\Client\OpenAI\OpenAiPromptTypeConverter;
+use Phore\AiHarness\Helper\Toolkit;
 use Phore\AiHarness\ToolType\ToolType;
 
 /**
@@ -158,6 +159,96 @@ final class AiRequest
         return clone($this, [
             'tools' => array_map(static fn (ToolType $tool): array => $converter->convertTool($tool), $tools),
         ]);
+    }
+
+    /**
+     * Build the wire request with append-only function declarations and the
+     * currently permitted tool names. Do not mutate the source request used
+     * to construct subsequent callback rounds.
+     *
+     * @internal
+     * @param array<string, string>|null $known Definition hashes at the parent
+     *     cursor; null means that its tool history is unknown.
+     * @return array{self, array<string, string>|null}
+     * @see https://developers.openai.com/api/docs/guides/tools-tool-search
+     * @see https://developers.openai.com/api/docs/guides/keep-prefix-unchanged
+     */
+    public function withConversationTools(?array $known): array
+    {
+        $known = $this->previousResponseId === null ? [] : $known;
+        $persistent = preg_match('/\Agpt-(\d+)(?:\.(\d+))?(?:-|\z)/', $this->model, $version) === 1
+            && ((int) $version[1] >= 6 || ((int) $version[1] === 5 && (int) ($version[2] ?? 0) >= 4));
+
+        // Ältere Modelle behalten die bisherigen Request-Level-Tools.
+        if (!$persistent && $known === []) {
+            return [$this, $known];
+        }
+
+        $registered = $known ?? [];
+        $additional = [];
+        $requestTools = [];
+        $allowed = [];
+
+        // Nur Function-Tools persistieren; Hosted Tools behalten ihre
+        // Request-Konfiguration (z. B. Verbindungen und Ressourcen).
+        foreach ($this->tools ?? [] as $tool) {
+            $type = $tool['type'];
+            $selector = ['type' => $type];
+            if (in_array($type, ['function', 'custom'], true)) {
+                $selector['name'] = $tool['name'];
+            } elseif ($type === 'mcp') {
+                $selector['server_label'] = $tool['server_label'];
+            }
+            $allowed[Toolkit::jsonEncode($selector)] = $selector;
+
+            if (!$persistent || $type !== 'function') {
+                $requestTools[] = $tool;
+                continue;
+            }
+
+            $key = 'function:' . $tool['name'];
+            $hash = hash('sha256', Toolkit::jsonEncode($tool));
+            if (($registered[$key] ?? null) !== $hash) {
+                $additional[] = $tool;
+                $registered[$key] = $hash;
+            }
+        }
+
+        if ($known === [] && $additional === []) {
+            return [$this, $known];
+        }
+
+        // Neue Definitionen vor dem aktuellen Input einfügen. Die History
+        // enthält auch frühere, inzwischen deaktivierte Tools.
+        $input = $this->input;
+        if ($additional !== []) {
+            if (is_string($input)) {
+                $input = $input === '' ? [] : [['role' => 'user', 'content' => $input]];
+            }
+            array_unshift($input, [
+                'type' => 'additional_tools',
+                'role' => 'developer',
+                'tools' => $additional,
+            ]);
+        }
+
+        $choice = $this->toolChoice;
+        if ($choice === null || $choice === 'auto' || $choice === 'required') {
+            $choice = $allowed === [] ? 'none' : [
+                'type' => 'allowed_tools',
+                'mode' => $choice ?? 'auto',
+                'tools' => array_values($allowed),
+            ];
+        }
+
+        return [
+            clone($this, [
+                'input' => $input,
+                'tools' => $requestTools === [] ? null : $requestTools,
+                'toolChoice' => $choice,
+            ]),
+            $registered === [] ? $known : $registered,
+        ];
     }
 
     /**

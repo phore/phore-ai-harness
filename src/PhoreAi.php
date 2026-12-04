@@ -224,18 +224,29 @@ final class PhoreAi
     private ?OutputFormat $outputFormat = null;
     private ?string $previousResponseId = null;
     private ?string $lastResponseId = null;
+    /** @var array<string, string>|null */
+    private ?array $parentToolDefinitionHashes = null;
+    /** @var array<string, string>|null */
+    private ?array $lastToolDefinitionHashes = null;
 
     /**
      * Clone the request facade with a conversation parent, or null for a root.
      * The response must belong to the configured provider/project. This does
      * not guarantee cached input and does not modify the original facade.
+     * Pass the matching tool definition hashes when the cursor state is known.
      *
+     * @param array<string, string>|null $toolDefinitionHashes Known declarations at this cursor.
      * @example $request = $ai->withPreviousResponseId($responseId);
      * @see AiContext
      */
-    public function withPreviousResponseId(?string $responseId): self
+    public function withPreviousResponseId(?string $responseId, ?array $toolDefinitionHashes = null): self
     {
-        return clone($this, ['previousResponseId' => $responseId, 'lastResponseId' => null]);
+        return clone($this, [
+            'previousResponseId' => $responseId,
+            'lastResponseId' => null,
+            'parentToolDefinitionHashes' => $responseId === null ? [] : $toolDefinitionHashes,
+            'lastToolDefinitionHashes' => null,
+        ]);
     }
 
     /**
@@ -248,6 +259,15 @@ final class PhoreAi
     public function getLastResponseId(): ?string
     {
         return $this->lastResponseId;
+    }
+
+    /**
+     * @internal
+     * @return array<string, string>|null
+     */
+    public function getLastToolDefinitionHashes(): ?array
+    {
+        return $this->lastResponseId === null ? null : $this->lastToolDefinitionHashes;
     }
 
     public function with(PromptType|ToolType ...$items): self
@@ -393,6 +413,7 @@ final class PhoreAi
         $response = $instance->sendRequest($request, $context, false);
         $response = $instance->resolveCallbackToolCalls($request, $response, $context);
         $this->lastResponseId = $response->getId();
+        $this->lastToolDefinitionHashes = $instance->lastToolDefinitionHashes;
         return $instance->openAiClient->buildImageResponse($response, $contentType);
     }
 
@@ -423,6 +444,7 @@ final class PhoreAi
         $instance = clone($this, ['outputFormat' => $outputFormat]);
         $output = $instance->runInternal($context);
         $this->lastResponseId = $instance->lastResponseId;
+        $this->lastToolDefinitionHashes = $instance->lastToolDefinitionHashes;
         $data = Toolkit::decodeJsonOutput($output);
 
         /** @var T $object */
@@ -568,7 +590,7 @@ final class PhoreAi
             if ($completion?->requiresSingleCallMode()) {
                 $request = $request->withExtraBody(['parallel_tool_calls' => false]);
             }
-            // Instructions, Tools und Output-Schema muessen in jeder Runde erhalten bleiben.
+            // Die aktive Konfiguration bleibt erhalten; sendRequest() überträgt nur neue Tool-Definitionen.
             $nextRequest = $request->withFollowUp($outputs, $responseId);
             if ($context !== null && $context->retryPending) {
                 $context->retries++;
@@ -712,6 +734,7 @@ final class PhoreAi
     private function executeRun(callable $run): mixed
     {
         $this->lastResponseId = null;
+        $this->lastToolDefinitionHashes = $this->previousResponseId === null ? [] : $this->parentToolDefinitionHashes;
         $context = $this->logger === null ? null : new RunContext($this->logger, $this->model);
         $status = 'failed';
         try {
@@ -759,9 +782,13 @@ final class PhoreAi
             $request = $request->withCompactionThreshold($threshold);
         }
 
+        // Der Ausgangsrequest behält alle aktiven Tools für Callback-Runden.
+        [$request, $toolDefinitionHashes] = $request->withConversationTools($this->lastToolDefinitionHashes);
+
         if ($context === null) {
             $response = $this->openAiClient->createResponse($request);
             $this->assertCompletedResponse($response);
+            $this->lastToolDefinitionHashes = $toolDefinitionHashes;
             return $response;
         }
         // Image generation has no compatible text streaming contract.
@@ -797,6 +824,7 @@ final class PhoreAi
                 : $this->openAiClient->createResponse($request);
             $context->addResponse($response);
             $this->assertCompletedResponse($response);
+            $this->lastToolDefinitionHashes = $toolDefinitionHashes;
             return $response;
         } finally {
             $context->durationApi += (hrtime(true) - $started) / 1e9;
