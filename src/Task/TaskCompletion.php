@@ -53,7 +53,7 @@ final class TaskCompletion
     /** @var array<string, true> */
     private array $seenCalls = [];
 
-    public function __construct(?callable $beforeRequest)
+    public function __construct(?callable $beforeRequest, public readonly ?TaskRuntime $runtime = null)
     {
         $this->beforeRequest = $beforeRequest === null ? null : Closure::fromCallable($beforeRequest);
     }

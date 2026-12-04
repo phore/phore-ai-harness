@@ -31,10 +31,12 @@ use Phore\AiHarness\Result\ImageResultType;
 use Phore\AiHarness\Result\TaskResultType;
 use Phore\AiHarness\Task\TaskCompletion;
 use Phore\AiHarness\Task\TaskCompletionException;
+use Phore\AiHarness\Task\TaskRuntime;
 use Phore\AiHarness\ToolType\CallbackRoundLimitException;
 use Phore\AiHarness\ToolType\CallbackTool;
 use Phore\AiHarness\ToolType\ImageGenerationTool;
 use Phore\AiHarness\ToolType\RecoverableToolException;
+use Phore\AiHarness\ToolType\TaskRuntimeTool;
 use Phore\AiHarness\ToolType\ToolType;
 use Phore\Schema\Generator\JsonSchema\JsonSchemaCompatibility;
 use Phore\Schema\Generator\JsonSchema\JsonSchemaGeneratorOptions;
@@ -327,10 +329,10 @@ final class PhoreAi
             if ($this->outputFormat !== null) {
                 throw new InvalidArgumentException('runTask() returns a TaskResultType and cannot use a separate output format.');
             }
-            if (isset($this->callbackToolsByName()[TaskCompletion::TOOL_NAME])) {
+            $completion = new TaskCompletion($beforeRequest, $this->createTaskRuntime());
+            if (isset($this->callbackToolsByName($completion)[TaskCompletion::TOOL_NAME])) {
                 throw new InvalidArgumentException('Reserved task callback tool name: ' . TaskCompletion::TOOL_NAME);
             }
-            $completion = new TaskCompletion($beforeRequest);
             $this->runInternal($context, $completion);
 
             return $completion->result ?? throw new TaskCompletionException('Task ended without a valid final result.');
@@ -347,11 +349,12 @@ final class PhoreAi
         if ($this->previousResponseId !== null) {
             $request = $request->withFollowUp($request->input, $this->previousResponseId);
         }
-        if ($this->tools !== []) {
-            $request = $request->withTools(...$this->tools);
+        $tools = $this->requestTools($completion);
+        if ($tools !== []) {
+            $request = $request->withTools(...$tools);
         }
         if ($completion !== null) {
-            $callbackTools = $this->callbackToolsByName();
+            $callbackTools = $this->callbackToolsByName($completion);
             $singleCallNames = array_keys(array_filter(
                 $callbackTools,
                 static fn (CallbackTool $tool): bool => $tool->singleCall,
@@ -406,8 +409,9 @@ final class PhoreAi
         if ($this->previousResponseId !== null) {
             $request = $request->withFollowUp($request->input, $this->previousResponseId);
         }
-        if ($instance->tools !== []) {
-            $request = $request->withTools(...$instance->tools);
+        $tools = $instance->requestTools();
+        if ($tools !== []) {
+            $request = $request->withTools(...$tools);
         }
 
         $response = $instance->sendRequest($request, $context, false);
@@ -488,8 +492,9 @@ final class PhoreAi
         if ($this->previousResponseId !== null) {
             $request = $request->withFollowUp($request->input, $this->previousResponseId);
         }
-        if ($this->tools !== []) {
-            $request = $request->withTools(...$this->tools);
+        $tools = $this->requestTools();
+        if ($tools !== []) {
+            $request = $request->withTools(...$tools);
         }
 
         $request = $request->withOutputSchema(
@@ -538,7 +543,7 @@ final class PhoreAi
         ?RunContext $context = null,
         ?TaskCompletion $completion = null,
     ): AiResponse {
-        $callbackTools = $this->callbackToolsByName();
+        $callbackTools = $this->callbackToolsByName($completion);
 
         // Nur Callback-Runden zählen gegen das bestehende Callback-Limit.
         for ($iteration = 0; ;) {
@@ -592,6 +597,9 @@ final class PhoreAi
             }
             // Die aktive Konfiguration bleibt erhalten; sendRequest() überträgt nur neue Tool-Definitionen.
             $nextRequest = $request->withFollowUp($outputs, $responseId);
+            if ($completion?->runtime !== null) {
+                $nextRequest = $completion->runtime->afterCallbacks($nextRequest, $context);
+            }
             if ($context !== null && $context->retryPending) {
                 $context->retries++;
                 $context->retryPending = false;
@@ -610,13 +618,52 @@ final class PhoreAi
         return false;
     }
 
+    private function createTaskRuntime(): ?TaskRuntime
+    {
+        $runtime = null;
+        foreach ($this->tools as $tool) {
+            if (!$tool instanceof TaskRuntimeTool) {
+                continue;
+            }
+            if ($runtime !== null) {
+                throw new InvalidArgumentException('Only one task runtime tool may control a task.');
+            }
+            $runtime = $tool->createRuntime();
+        }
+
+        return $runtime;
+    }
+
+    /** @return list<ToolType> */
+    private function requestTools(?TaskCompletion $completion = null): array
+    {
+        $tools = [];
+        $runtimeTool = $completion?->runtime?->getTool();
+        foreach ($this->tools as $tool) {
+            if ($tool instanceof TaskRuntimeTool) {
+                // In anderen Run-Modi wird das Runtime-Tool nicht angeboten.
+                if ($runtimeTool !== null) {
+                    $tools[] = $runtimeTool;
+                }
+                continue;
+            }
+            if ($runtimeTool !== null && $tool instanceof CallbackTool
+                && $tool->name() === $runtimeTool->name()) {
+                throw new InvalidArgumentException('Duplicate task runtime callback tool: ' . $tool->name());
+            }
+            $tools[] = $tool;
+        }
+
+        return $tools;
+    }
+
     /**
      * @return array<string, CallbackTool>
      */
-    private function callbackToolsByName(): array
+    private function callbackToolsByName(?TaskCompletion $completion = null): array
     {
         $callbackTools = [];
-        foreach ($this->tools as $tool) {
+        foreach ($this->requestTools($completion) as $tool) {
             if ($tool instanceof CallbackTool) {
                 $callbackTools[$tool->name()] = $tool;
             }
@@ -767,6 +814,9 @@ final class PhoreAi
         ?TaskCompletion $completion = null,
     ): AiResponse {
         $completion?->checkActive();
+        if ($completion?->runtime !== null) {
+            $request = $completion->runtime->prepareRequest($request);
+        }
         if ($this->reasoning !== null) {
             $request = $request->withExtraBody(['reasoning' => $this->reasoning]);
         }

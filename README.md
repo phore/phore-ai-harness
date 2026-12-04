@@ -546,6 +546,9 @@ successful callbacks, then raises `TaskCompletionException`. An optional
 `RecoverableToolException` is the only callback failure returned to the
 model as retryable tool feedback; other exceptions abort the run.
 
+Optional [Context Rewind](src/Tools/ContextRewind/README.md) lets the model
+replace temporary branches with a concise summary during `task()`.
+
 ### Multimodal callback results
 
 Return a `MultiPrompt` from a callback to deliver multiple images, text or

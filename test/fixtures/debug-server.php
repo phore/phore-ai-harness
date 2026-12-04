@@ -16,7 +16,155 @@ $output = [];
 $text = "First line\nSecond line";
 $toolScenario = in_array($scenario, ['retry', 'limit', 'business', 'task', 'internal', 'binding', 'named', 'serialize', 'two-errors', 'invalid-json'], true);
 // Finite fixture: even a broken round limit cannot hang the test suite.
-if (str_starts_with($scenario, 'finish-')) {
+if (str_starts_with($scenario, 'rewind-')) {
+    $require = static function (bool $valid, string $message): void {
+        if (!$valid) {
+            http_response_code(400);
+            echo json_encode(['error' => ['message' => $message]]);
+            exit;
+        }
+    };
+    $input = $request['input'] ?? [];
+    $require(is_array($input), 'Expected request items');
+    $markers = array_values(array_filter($input, static fn (array $item): bool =>
+        ($item['role'] ?? null) === 'developer'
+        && str_starts_with($item['content'][0]['text'] ?? '', 'Context checkpoint: ')
+    ));
+    $toolNames = array_column($request['tools'] ?? [], 'name');
+    $hasRewind = in_array('context_rewind', $toolNames, true);
+    $format = $request['text']['format']['name'] ?? null;
+    $round = 0;
+    $final = '{"status":"completed","summary":"Rewind completed.","blockers":[]}';
+    $text = $final;
+    $phase = 'final_answer';
+
+    if (in_array($scenario, ['rewind-disabled', 'rewind-text'], true)) {
+        $require(!$hasRewind && $markers === [], 'Inactive runtime must not add tool or markers');
+        $require(
+            $scenario === 'rewind-disabled' ? $format === 'TaskResultType' : $format === null,
+            'Unexpected run mode',
+        );
+        if ($scenario === 'rewind-text') {
+            $text = 'ready';
+        }
+    } else {
+        $require($hasRewind && $format === 'TaskResultType', 'Rewind requires task mode and tool');
+        $require(count($markers) === 1, 'Expected exactly one checkpoint marker');
+        $require(
+            preg_match('/^Context checkpoint: C([1-9][0-9]*)$/D', $markers[0]['content'][0]['text'], $m) === 1,
+            'Invalid checkpoint marker',
+        );
+        $round = (int) $m[1] - 1;
+        $limit = match ($scenario) {
+            'rewind-errors' => 5,
+            'rewind-unlimited' => 6,
+            default => 3,
+        };
+        $require($round <= $limit, 'Fixture safety limit reached');
+        $parent = $request['previous_response_id'] ?? null;
+        $rootParent = $scenario === 'rewind-resumed' ? 'r_prior' : null;
+        $callOutputs = array_values(array_filter($input, static fn (array $item): bool =>
+            ($item['type'] ?? null) === 'function_call_output'
+        ));
+        $summaries = array_values(array_filter($input, static fn (array $item): bool =>
+            ($item['role'] ?? null) === 'assistant'
+        ));
+        $summary = 'Two operations succeeded. Continue without repeating them.';
+        $addCall = static function (string $name, string $callId, array $args) use (&$output, &$text): void {
+            $output[] = [
+                'type' => 'function_call',
+                'name' => $name,
+                'call_id' => $callId,
+                'arguments' => json_encode($args, JSON_THROW_ON_ERROR),
+            ];
+            $text = '';
+        };
+        $checkOutput = static function (string $callId, string $expected) use ($require, $callOutputs): void {
+            $require(count($callOutputs) === 1
+                && ($callOutputs[0]['call_id'] ?? null) === $callId
+                && ($callOutputs[0]['output'] ?? null) === $expected, 'Wrong retained tool output: ' . $callId);
+        };
+        $checkError = static function (string $callId, string $message) use ($require, $callOutputs): void {
+            $error = json_decode($callOutputs[0]['output'] ?? '', true);
+            $require(count($callOutputs) === 1 && ($callOutputs[0]['call_id'] ?? null) === $callId
+                && ($error['ok'] ?? null) === false
+                && str_contains($error['error']['message'] ?? '', $message), 'Wrong rewind error: ' . $callId);
+        };
+        $checkSummary = static function (string $checkpoint, string $expected) use ($require, $summaries): void {
+            $require(count($summaries) === 1
+                && ($summaries[0]['phase'] ?? null) === 'commentary'
+                && ($summaries[0]['content'] ?? null) === 'Context rewind to ' . $checkpoint
+                    . ". Results of discarded work (external changes remain):\n" . $expected,
+                'Missing or invalid rewind summary');
+        };
+
+        if ($scenario === 'rewind-unlimited') {
+            $require($parent === null && $callOutputs === []
+                && str_contains(json_encode($input), 'Original rewind task.'),
+                'Unlimited rewind must retain the root task');
+            if ($round > 0) {
+                $checkSummary('C1', 'Completed batch ' . $round . '.');
+            }
+            if ($round < 6) {
+                $addCall('context_rewind', 'rewind_' . $round, [
+                    'checkpoint' => 'C1',
+                    'summary' => 'Completed batch ' . ($round + 1) . '.',
+                ]);
+            }
+        } elseif ($round === 0) {
+            $require($parent === $rootParent && $callOutputs === [] && $summaries === []
+                && str_contains(json_encode($input), 'Original rewind task.'), 'Initial task input missing');
+            $addCall('sample', 'sample_1', ['value' => 1]);
+        } elseif ($round === 1) {
+            $require($parent === 'r_0', 'First follow-up has wrong parent');
+            $checkOutput('sample_1', '1');
+            if ($scenario === 'rewind-errors') {
+                $addCall('context_rewind', 'rewind_unknown', ['checkpoint' => 'C99', 'summary' => 'Unknown.']);
+            } else {
+                $addCall('sample', 'sample_2', ['value' => 2]);
+            }
+        } elseif ($round === 2) {
+            $require($parent === 'r_1', 'Second follow-up has wrong parent');
+            if ($scenario === 'rewind-errors') {
+                $checkError('rewind_unknown', 'C99');
+                $addCall('context_rewind', 'rewind_valid', [
+                    'checkpoint' => 'task_start', 'summary' => 'One operation succeeded.',
+                ]);
+            } else {
+                $checkOutput('sample_2', '2');
+                $addCall('context_rewind', 'rewind_valid', [
+                    'checkpoint' => $scenario === 'rewind-middle' ? 'C2' : 'task_start',
+                    'summary' => $summary,
+                ]);
+            }
+        } elseif ($round === 3) {
+            if ($scenario === 'rewind-middle') {
+                $require($parent === 'r_0', 'Intermediate rewind must use the earlier response ID');
+                $checkOutput('sample_1', '1');
+                $checkSummary('C2', $summary);
+            } else {
+                $require($parent === $rootParent && $callOutputs === []
+                    && str_contains(json_encode($input), 'Original rewind task.'),
+                    'Root rewind must preserve original task and omit abandoned call IDs');
+                $checkSummary('C1', $scenario === 'rewind-errors' ? 'One operation succeeded.' : $summary);
+            }
+            if ($scenario === 'rewind-errors') {
+                $addCall('context_rewind', 'rewind_abandoned', [
+                    'checkpoint' => 'C2', 'summary' => 'Abandoned.',
+                ]);
+            } elseif ($scenario === 'rewind-limit') {
+                $addCall('sample', 'sample_limit', ['value' => 3]);
+            }
+        } elseif ($round === 4) {
+            $require($parent === 'r_3', 'Rejected rewind must continue current branch');
+            $checkError('rewind_abandoned', 'not on the active path');
+            $addCall('context_rewind', 'rewind_limit', ['checkpoint' => 'C1', 'summary' => 'Limit.']);
+        } elseif ($round === 5) {
+            $require($parent === 'r_4', 'Limit failure must continue current branch');
+            $checkError('rewind_limit', 'limit (1) reached');
+        }
+    }
+} elseif (str_starts_with($scenario, 'finish-')) {
     $limit = match ($scenario) {
         'finish-complete', 'finish-missing' => 3,
         'finish-repeat' => 7,
