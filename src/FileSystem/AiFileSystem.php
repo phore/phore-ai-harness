@@ -11,6 +11,7 @@ use Phore\AiHarness\AiContext;
 use Phore\AiHarness\Edit\TextEditEngine;
 use Phore\AiHarness\FileSystem\Dto\FileChange;
 use Phore\AiHarness\FileSystem\Helper\ChangeSetTracker;
+use Phore\AiHarness\FileSystem\Helper\EditDiff;
 use Phore\AiHarness\FileSystem\Helper\OutputWindow;
 use RuntimeException;
 use Throwable;
@@ -628,10 +629,12 @@ final class AiFileSystem
     }
 
     /**
-     * Apply exact deterministic edits to one editable virtual file.
+     * Apply exact deterministic edits and verify the persisted bytes.
      *
+     * Readable files include a bounded display diff and SHA-256 content hash.
+     * A truncated diff does not limit verification of the full file.
      * @param list<array{search: string|null, replacement: string}> $edits
-     * @return array{path: string, status: string, bytes: int, revisionId: ?int}
+     * @return array{path: string, status: string, bytes: int, revisionId: ?int, verified: bool, contentHash: ?string, diff: ?string, diffTruncated: bool}
      * @example $fs->edit('README.md', [['search' => 'Old', 'replacement' => 'New']]);
      * @see history()
      */
@@ -643,9 +646,10 @@ final class AiFileSystem
         }
 
         $content = $this->readTextFile($realPath, $virtualPath);
-        $updated = TextEditEngine::applyEdits($content, $edits);
+        $ranges = [];
+        $updated = TextEditEngine::applyEdits($content, $edits, $ranges);
 
-        return $this->writeEditedContent($virtualPath, $realPath, $content, $updated);
+        return $this->writeEditedContent($virtualPath, $realPath, $content, $updated, $ranges);
     }
 
     /**
@@ -1099,17 +1103,45 @@ final class AiFileSystem
         string $realPath,
         string $original,
         string $updated,
+        array $ranges,
     ): array {
         if (str_contains($updated, "\0") || preg_match('//u', $updated) !== 1) {
             throw new InvalidArgumentException('Edited result must be UTF-8 text: ' . $virtualPath);
         }
-        if ($updated === $original) {
-            return [
-                'path' => $virtualPath,
-                'status' => 'unchanged',
-                'bytes' => strlen($original),
-                'revisionId' => null,
+        $changed = $updated !== $original;
+        $searchable = $this->canSearch($virtualPath);
+        // Ergebnis vor dem Schreiben begrenzen; Platz für die spätere Revisions-ID reservieren.
+        $result = [
+            'path' => $virtualPath,
+            'status' => $changed ? 'applied' : 'unchanged',
+            'bytes' => strlen($updated),
+            'revisionId' => $changed ? PHP_INT_MAX : null,
+            'verified' => true,
+            'contentHash' => $searchable ? hash('sha256', $updated) : null,
+            'diff' => null,
+            'diffTruncated' => false,
+        ];
+        if ($searchable) {
+            $diff = '';
+            foreach (EditDiff::lines($original, $updated, $ranges) as $line) {
+                $diff .= $line;
+                if (strlen($diff) > $this->policy->maxOutputBytes) {
+                    break;
+                }
+            }
+            $wrap = static fn (string $prefix): array => [
+                ...$result,
+                'diff' => $prefix,
+                'diffTruncated' => strlen($prefix) < strlen($diff),
             ];
+            $result = $wrap('');
+            if ($diff !== '' && OutputWindow::jsonBytes($result) < $this->policy->maxOutputBytes) {
+                $result = OutputWindow::fitPrefix($diff, $this->policy->maxOutputBytes, $wrap, $virtualPath);
+            }
+        }
+        $result = $this->boundedResult($result, 'edit', $virtualPath);
+        if (!$changed) {
+            return $result;
         }
 
         $event = new FileOperationContext($this->id, 'edit', $virtualPath, $realPath, $original, $updated);
@@ -1124,16 +1156,17 @@ final class AiFileSystem
             throw $error;
         }
 
+        // Tatsächlich gespeicherte Bytes prüfen, ohne ein separates Read-Tool oder Read-Hook auszulösen.
+        if (@file_get_contents($realPath, false, null, 0, strlen($updated) + 1) !== $updated) {
+            throw new RuntimeException('AI filesystem edit readback failed or differs after writing: '
+                . $virtualPath . '. The file may already have changed; inspect it before retrying.');
+        }
+
         $this->changeSet->record($virtualPath, $original, $updated);
-        $revisionId = $this->revisionStore->save($this->id, $virtualPath, $updated);
+        $result['revisionId'] = $this->revisionStore->save($this->id, $virtualPath, $updated);
         $this->runHooks('change', $event);
 
-        return [
-            'path' => $virtualPath,
-            'status' => 'applied',
-            'bytes' => strlen($updated),
-            'revisionId' => $revisionId,
-        ];
+        return $result;
     }
 
     /** Create one directory; its parent must exist. */

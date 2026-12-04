@@ -45,7 +45,10 @@ final class AiFileSystemToolSet implements AiToolSet
             new CallbackTool(
                 [$this, 'editFile'],
                 'filesystem_edit',
-                'Apply exact replacements or one full rewrite to an editable UTF-8 text file.',
+                'Apply exact replacements or one full rewrite to an editable UTF-8 text file. '
+                    . 'Successful edits are verified automatically against the saved bytes. '
+                    . 'Use the returned bounded diff and verified flag; do not reread solely to confirm a successful edit. '
+                    . 'diffTruncated limits the displayed diff, not verification. Read only if additional source context is needed.',
             ),
             new CallbackTool(
                 [$this, 'createFile'],

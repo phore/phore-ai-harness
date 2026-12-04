@@ -80,7 +80,7 @@ continuation metadata. Model arguments cannot increase the host policy limits.
 
 | Setting | Default | Applies to |
 | --- | ---: | --- |
-| `FileSystemPolicy::maxOutputBytes` | 51,200 bytes (50 KiB) | Complete `list`, `grep` and `read` results |
+| `FileSystemPolicy::maxOutputBytes` | 51,200 bytes (50 KiB) | Complete `list`, `grep`, `read` and `edit` results |
 | `FileSystemPolicy::maxSearchLineBytes` | 500 bytes | Each displayed match/context line |
 | `grep` `before` / `after` | 0 / 0 | Optional context, each capped at 20 lines |
 | `grep` `limit` / `maxSearchResults` | 20 / 100 | Matching lines per page |
@@ -180,6 +180,16 @@ The shared `AiFileSystemToolSet` provides list, grep, read, edit, create,
 delete, move, history and restore operations. Editing is file-type agnostic. Every
 non-null `search` must be an exact unique match in the original content.
 `search=null` means a full rewrite and must be the only edit in that call.
+
+Successful edits return `verified: true` after comparing the persisted file
+bytes with the intended result. Readable files also return `contentHash`
+(SHA-256 of the verified bytes) and a display `diff` with up to four context
+lines on each side of the changed ranges. `diffTruncated` indicates clipping
+within `maxOutputBytes`, not incomplete verification. For non-searchable files,
+`diff` and `contentHash` are null. Do not reread solely to verify an edit; read
+only when more source context is needed. The internal readback does not emit a
+read hook. A failed readback is reported as an error; do not blindly retry an
+edit whose write may already have succeeded.
 
 Create, edit, delete and move support optional before/after hooks. A failing after-hook
 rolls the filesystem state back before propagating the error. Runtime validation
