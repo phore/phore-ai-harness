@@ -39,10 +39,11 @@ final class TaskCompletion
         'required' => ['status', 'summary', 'blockers'],
         'additionalProperties' => false,
     ];
-    public const INSTRUCTIONS = 'Continue using tools until no permitted work remains. '
-        . 'Never stop after completing only a subtask. '
-        . 'Unfinished work is not a blocker. '
-        . 'Report only blockers that actually prevent further execution.';
+    public const INSTRUCTIONS = 'Complete the requested work and required validations. '
+        . 'Return the final JSON result immediately when done. '
+        . 'Do not repeat successful edits or validations without a concrete reason. '
+        . 'Unfinished executable work is not a blocker. '
+        . 'Report only actual blockers.';
     private const MAX_CONTINUATIONS = 3;
 
     public ?TaskResultType $result = null;
