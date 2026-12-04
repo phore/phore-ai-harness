@@ -36,7 +36,7 @@ use Phore\AiHarness\ToolType\ToolType;
  *
  * Constructor prompts form the prepared context. DeveloperPrompt and source
  * prompts are sent once at the root and retained through previous_response_id.
- * Function definitions are appended once on supported models; active tools and
+ * Function definitions are appended once; active tools and
  * AiInstruction remain operation-scoped. Skill catalog updates are appended
  * only when the catalog changes.
  *
@@ -92,7 +92,7 @@ final class AiContext
      * @param string|PromptType|ToolType|array<int, string|PromptType|ToolType> $prompts Reusable context items.
      * @param AiOptions|array<string, mixed> $options Common context defaults.
      * @throws InvalidArgumentException For invalid prompts, options or duplicate/reserved callback tools.
-     * @example $context = new AiContext(prompts: [$skill, $tool], options: ['model' => 'gpt-5-mini']);
+     * @example $context = new AiContext(prompts: [$skill, $tool], options: ['model' => 'gpt-5.4-mini']);
      * @see AiOptions::fromArray()
      * @see Toolkit::normalizePromptItems()
      */
@@ -289,7 +289,7 @@ final class AiContext
      * including the skill catalog already applied at this cursor. The initial
      * DeveloperPrompt rules must exist in that response history. Use exportState()
      * and importState() to preserve catalog and tool fingerprints across requests.
-     * Resuming a bare ID redeclares active function tools once on supported models.
+     * Resuming a bare ID redeclares active function tools once.
      * Unlike importState(), this does not verify a setup hash or restore
      * checkpoints. Existing checkpoints and queued source prompts are cleared
      * on success. No provider call is made.
@@ -453,7 +453,7 @@ final class AiContext
      * @return $this
      * @throws LogicException If a conversation has already been initialized.
      * @throws InvalidArgumentException For invalid options or duplicate context items.
-     * @example $context->configurePrepared(new DeveloperPrompt('Project rules'), ['model' => 'gpt-5-mini']);
+     * @example $context->configurePrepared(new DeveloperPrompt('Project rules'), ['model' => 'gpt-5.4-mini']);
      * @see AiOptions::fromArray()
      * @see withPrepared()
      */

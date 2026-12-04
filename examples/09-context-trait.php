@@ -23,7 +23,7 @@ final readonly class SupportCase
                     'message' => $this->message,
                 ], alias: 'case'),
             ],
-            options: ['model' => 'gpt-5-mini'],
+            options: ['model' => 'gpt-5.4-mini'],
         ));
     }
 }

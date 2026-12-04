@@ -19,7 +19,7 @@ shown once here, directly on the call:
 ```php
 echo phore_ai_text('Write a four-line poem about a rainy autumn morning.', [
     'client' => null,
-    'model' => 'gpt-5-mini',
+    'model' => 'gpt-5.4-mini',
     'reasoning' => ['effort' => 'medium'],
     'timeout' => 120,
     'connect_timeout' => 10,
@@ -369,7 +369,7 @@ use Phore\AiHarness\PromptType\DeveloperPrompt;
 
 $context = new AiContext(
     prompts: [new DeveloperPrompt('You assist a source code editor.')],
-    options: ['model' => 'gpt-5-mini', 'timeout' => 30],
+    options: ['model' => 'gpt-5.4-mini', 'timeout' => 30],
 );
 $context->text('Initialize the editor context.');
 $baseId = $context->getResponseId();
@@ -377,7 +377,7 @@ $baseId = $context->getResponseId();
 // In another HTTP request, rebuild the same configuration first.
 $context = new AiContext(
     prompts: [new DeveloperPrompt('You assist a source code editor.')],
-    options: ['model' => 'gpt-5-mini', 'timeout' => 30],
+    options: ['model' => 'gpt-5.4-mini', 'timeout' => 30],
 );
 $context->resumeFromResponseId($baseId);
 $suggestion = $context->text('Complete this expression: const value =');
@@ -392,7 +392,7 @@ setup hash. The existing developer history is reused, so prepared developer
 rules and the skill catalog must match the resumed conversation. Use
 export/import for checkpoint persistence, setup validation and the applied
 catalog and function definition fingerprints. A bare response ID redeclares
-active function definitions once on supported models; a state export avoids
+active function definitions once; a state export avoids
 that repeat. The rebuilt setup must still match the exported setup.
 Only use IDs authorized by your application for the current user/scope.
 Provider retention and context limits still apply; reusing an ID does not
@@ -456,16 +456,17 @@ receives `DefaultDeveloperPrompt` once.
 
 ### Function tool definitions
 
-For GPT-5.4 and later, function schemas are appended via developer-role
-`additional_tools` input items only at first use or when a schema changes.
+The harness requires GPT-5.4 or newer (default: `gpt-5.4-mini`). Unsupported
+models raise `InvalidArgumentException` before the provider request. Function
+schemas are appended via developer-role `additional_tools` input items only
+at first use or when a schema changes.
 Callback rounds and subsequent operations reuse the declarations through
 `previous_response_id`. `tool_choice` restricts callable tools to the current
 operation, including when a previously declared tool is no longer active.
 Local callback registration remains unchanged.
 
 Hosted tools retain request-level configuration, including MCP connections
-and resource-specific settings. Earlier models retain request-level function
-definitions. See [OpenAI's append-only integration guide](https://developers.openai.com/api/docs/guides/keep-prefix-unchanged)
+and resource-specific settings. See [OpenAI's append-only integration guide](https://developers.openai.com/api/docs/guides/keep-prefix-unchanged)
 and [additional tools](https://developers.openai.com/api/docs/guides/tools-tool-search#add-tools-at-a-specific-point-in-the-input).
 
 Keep the initial developer messages, tool definitions and their order stable.
@@ -734,7 +735,7 @@ streaming, images and `AiRequestSpooler`. No setup is required.
 
 ```php
 phore_ai_text('First task');
-phore_ai_text('Second task', ['model' => 'gpt-5-nano']);
+phore_ai_text('Second task', ['model' => 'gpt-5.4-nano']);
 
 $stats = get_ai_usage_stats();
 printf(

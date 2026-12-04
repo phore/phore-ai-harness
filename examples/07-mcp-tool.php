@@ -19,7 +19,7 @@ $mcpTool = new McpTool(
 );
 
 $request = (new AiRequest(
-    model: 'gpt-5-mini',
+    model: 'gpt-5.4-mini',
     input: 'Nutze den MCP-Server "mock", falls ein passendes Tool verfügbar ist.',
 ))->withTools($mcpTool);
 

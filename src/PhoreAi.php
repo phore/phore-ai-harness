@@ -57,7 +57,7 @@ final class PhoreAi
     private static ?int $defaultCompactionThreshold = null;
     private int|null|false $compactionThreshold = false;
 
-    public function __construct(OpenAiClient|string|null $client = null, private string $model = 'gpt-5-mini', private ?LoggerInterface $logger = null)
+    public function __construct(OpenAiClient|string|null $client = null, private string $model = 'gpt-5.4-mini', private ?LoggerInterface $logger = null)
     {
         $client ??= 'openai:';
 

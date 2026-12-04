@@ -170,18 +170,20 @@ final class AiRequest
      * @param array<string, string>|null $known Definition hashes at the parent
      *     cursor; null means that its tool history is unknown.
      * @return array{self, array<string, string>|null}
+     * @throws InvalidArgumentException For unsupported models; GPT-5.4 or newer is required.
      * @see https://developers.openai.com/api/docs/guides/tools-tool-search
      * @see https://developers.openai.com/api/docs/guides/keep-prefix-unchanged
      */
     public function withConversationTools(?array $known): array
     {
         $known = $this->previousResponseId === null ? [] : $known;
-        $persistent = preg_match('/\Agpt-(\d+)(?:\.(\d+))?(?:-|\z)/', $this->model, $version) === 1
+        $supported = preg_match('/\Agpt-(\d+)(?:\.(\d+))?(?:-|\z)/', $this->model, $version) === 1
             && ((int) $version[1] >= 6 || ((int) $version[1] === 5 && (int) ($version[2] ?? 0) >= 4));
 
-        // Ältere Modelle behalten die bisherigen Request-Level-Tools.
-        if (!$persistent && $known === []) {
-            return [$this, $known];
+        if (!$supported) {
+            throw new InvalidArgumentException(
+                'Unsupported model "' . $this->model . '" for conversation requests; GPT-5.4 or newer is required.',
+            );
         }
 
         $registered = $known ?? [];
@@ -201,7 +203,7 @@ final class AiRequest
             }
             $allowed[Toolkit::jsonEncode($selector)] = $selector;
 
-            if (!$persistent || $type !== 'function') {
+            if ($type !== 'function') {
                 $requestTools[] = $tool;
                 continue;
             }

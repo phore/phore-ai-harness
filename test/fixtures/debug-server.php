@@ -30,7 +30,7 @@ if (str_starts_with($scenario, 'finish-')) {
     if ($round > $limit || ($request['parallel_tool_calls'] ?? null) !== $parallel
         || ($request['text']['format']['name'] ?? null) !== 'TaskResultType'
         || ($request['text']['format']['strict'] ?? null) !== true
-        || in_array('finish_task', array_column($request['tools'] ?? [], 'name'), true)) {
+        || in_array('finish_task', array_column($request['tool_choice']['tools'] ?? $request['tools'] ?? [], 'name'), true)) {
         http_response_code(400);
         echo '{"error":{"message":"Unexpected task request"}}';
         return;
