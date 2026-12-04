@@ -20,30 +20,16 @@ final class TaskCompletion
     public const SCHEMA = [
         'type' => 'object',
         'properties' => [
-            'status' => [
-                'type' => 'string',
-                'enum' => ['completed', 'partial', 'blocked'],
-                'description' => 'Actual task outcome after all permitted work and validations.',
-            ],
             'summary' => [
                 'type' => 'string',
-                'description' => 'Actual results in the user language.',
-            ],
-            'blockers' => [
-                'type' => 'array',
-                'items' => ['type' => 'string'],
-                'description' => 'Concrete obstacles preventing further execution, '
-                    . 'not merely unfinished work; empty only for completed.',
+                'description' => 'Final response in the user language.',
             ],
         ],
-        'required' => ['status', 'summary', 'blockers'],
+        'required' => ['summary'],
         'additionalProperties' => false,
     ];
-    public const INSTRUCTIONS = 'Complete the requested work and required validations. '
-        . 'Return the final JSON result immediately when done. '
-        . 'Do not repeat successful edits or validations without a concrete reason. '
-        . 'Unfinished executable work is not a blocker. '
-        . 'Report only actual blockers.';
+    public const INSTRUCTIONS = 'You are an assistant running in an automated environment. '
+        . 'Use the available tools to inspect and modify files and complete the requested task.';
     private const MAX_CONTINUATIONS = 3;
 
     public ?TaskResultType $result = null;
@@ -59,7 +45,7 @@ final class TaskCompletion
         $this->beforeRequest = $beforeRequest === null ? null : Closure::fromCallable($beforeRequest);
     }
 
-    /** Accept only an explicit, semantically valid final result without open callbacks. */
+    /** Accept only a valid final response without open callbacks. */
     public function acceptFinal(AiResponse $response): bool
     {
         try {
@@ -67,23 +53,12 @@ final class TaskCompletion
         } catch (\JsonException) {
             return false;
         }
-        if (!$value instanceof \stdClass || count(get_object_vars($value)) !== 3
-            || !is_string($value->status ?? null)
-            || !in_array($value->status, ['completed', 'partial', 'blocked'], true)
-            || !is_string($value->summary ?? null) || trim($value->summary) === ''
-            || !is_array($value->blockers ?? null) || !array_is_list($value->blockers)) {
-            return false;
-        }
-        foreach ($value->blockers as $blocker) {
-            if (!is_string($blocker) || trim($blocker) === '') {
-                return false;
-            }
-        }
-        if (($value->status === 'completed') !== ($value->blockers === [])) {
+        if (!$value instanceof \stdClass || count(get_object_vars($value)) !== 1
+            || !is_string($value->summary ?? null) || trim($value->summary) === '') {
             return false;
         }
 
-        $this->result = new TaskResultType($value->status, $value->summary, $value->blockers);
+        $this->result = new TaskResultType($value->summary);
         return true;
     }
 
@@ -153,13 +128,13 @@ final class TaskCompletion
             'attempt' => $this->continuations,
             'limit' => self::MAX_CONTINUATIONS,
             'response_id' => $responseId,
-        ], 'Continuing unfinished task.', 'info');
+        ], 'Requesting valid final response.', 'info');
         // Kein erneuter User-Auftrag und keine Wiederholung des gesamten Inputs.
         return [[
             'role' => 'developer',
             'content' => [[
                 'type' => 'input_text',
-                'text' => 'Continue this unfinished task or return a valid final JSON result if no permitted work remains.',
+                'text' => 'Use the available tools as needed and return your final response in the required format.',
             ]],
         ]];
     }

@@ -57,8 +57,7 @@ $result = phore_ai_task([
     'Rewrite draft as a short, friendly greeting.',
     $draft,
 ]);
-echo $result->status . ': ' . $result->summary . PHP_EOL;
-print_r($result->blockers);
+echo $result->summary . PHP_EOL;
 echo $draft->getContent() . PHP_EOL;
 
 // 4. Edit multiple texts in one task and return a typed report instead of the

@@ -87,11 +87,9 @@ if ($scenario === 'ask' && !$followUp && isset($tools['ask_user_question'])) {
     $output[] = ['type' => 'image_generation_call', 'result' => base64_encode('fixture-image')];
     $text = '';
 } elseif (($format['name'] ?? null) === 'TaskResultType') {
-    $blocked = $scenario === 'task-blocked';
     $text = json_encode([
-        'status' => $blocked ? 'blocked' : 'completed',
-        'summary' => $blocked ? 'Source verification failed.' : 'Task completed.',
-        'blockers' => $blocked ? ['Missing evidence'] : [],
+        'summary' => $scenario === 'task-question'
+            ? 'Source verification failed: missing evidence.' : 'Task completed.',
     ], JSON_THROW_ON_ERROR);
 } elseif (($format['name'] ?? null) === 'ChoiceResultType') {
     $text = json_encode([

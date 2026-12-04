@@ -310,14 +310,14 @@ final class PhoreAi
     }
 
     /**
-     * Execute a task until a validated structured final result reports its outcome.
+     * Execute a task until a valid final response is returned.
      * Missing or invalid results trigger up to three automatic continuations without
      * novel successful callbacks. Ordered callback batches stop on reported errors.
      * The final response ID is resumable without a separate acknowledgement.
      * Other run modes are unchanged.
      *
      * @param callable(): void|null $beforeRequest Cancellation/budget guard before requests and callbacks.
-     * @return TaskResultType Model-reported completion, partial completion or blockage.
+     * @return TaskResultType Final response text.
      * @throws TaskCompletionException If the completion contract is not satisfied.
      * @throws InvalidArgumentException For a reserved tool name or separate output format.
      * @example $result = $ai->with(new TextPrompt('Update the site.', allowInstructions: true))->runTask();
@@ -562,8 +562,6 @@ final class PhoreAi
                 if ($completion->acceptFinal($response)) {
                     $completion->logResponse($response, $context);
                     $context?->emit('task_finish', [
-                        'status' => $completion->result->status,
-                        'blockers' => $completion->result->blockers,
                         'response_id' => $responseId,
                     ], $completion->result->summary, 'info');
                     return $response;
@@ -798,8 +796,7 @@ final class PhoreAi
                 }
             }
             $result = $run($context);
-            $status = $result instanceof TaskResultType && $result->status !== 'completed'
-                ? $result->status : 'ok';
+            $status = 'ok';
             return $result;
         } catch (\Throwable $error) {
             $context?->error($error);

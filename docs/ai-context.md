@@ -38,22 +38,13 @@ use Phore\AiHarness\ToolType\WebAccessTool;
 $context = new AiContext(prompts: [new WebAccessTool()]);
 $result = $context->task('Recherchiere Thema X und prüfe die Quellen auf Widersprüche.');
 
-if ($result->status === 'completed') {
-    $summary = $context->text('Fasse die geprüften Fakten kurz zusammen.');
-} else {
-    echo $result->summary;
-    print_r($result->blockers);
-}
+echo $result->summary;
+$summary = $context->text('Fasse die geprüften Fakten kurz zusammen.');
 ```
 
-| Status | Bedeutung |
-| --- | --- |
-| `completed` | Auftrag und Validierungen abgeschlossen. |
-| `partial` | Ausführbare Arbeiten erledigt; offene Punkte verbleiben. |
-| `blocked` | Auftrag kann nicht ausgeführt werden. |
-
-`TaskResultType` enthält `status`, `summary` und `blockers`. Der Status ist
-eine Modellbewertung; tatsächliche Tool-Effekte separat prüfen.
+`TaskResultType` enthält nur `summary`, die abschließende Antwort. Sie kann
+Rückfragen oder Einschränkungen enthalten; tatsächliche Tool-Effekte separat
+prüfen.
 Der Response-Cursor bleibt für Folgefragen erhalten.
 
 Bei fehlendem Abschluss erfolgen bis zu drei automatische Fortsetzungen ohne
@@ -230,7 +221,7 @@ Für einen Edit-Auftrag mit explizitem Abschluss denselben Input mit
 
 ```php
 $result = phore_ai_task(['Formuliere draft freundlicher.', $draft]);
-echo $result->status . ': ' . $result->summary;
+echo $result->summary;
 echo $draft->getContent();
 ```
 

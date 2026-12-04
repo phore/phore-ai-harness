@@ -151,9 +151,7 @@ final class DebugLoggingTest extends TestCase
             ],
         );
         $result = $context->task('Complete the task.');
-        self::assertSame('completed', $result->status);
         self::assertSame('Task report', $result->summary);
-        self::assertSame([], $result->blockers);
         self::assertSame([1], $values);
         self::assertSame('r_3', $context->getResponseId());
         self::assertSame(4, $logger->stats()->requests);
@@ -165,18 +163,15 @@ final class DebugLoggingTest extends TestCase
         self::assertCount(1, array_filter($logger->events, fn (LogEvent $e) => $e->type === 'task_finish'));
     }
 
-    public function testIncompleteTaskOutcomesAreNotSuccess(): void
+    public function testTaskFinalResponseCanDescribeMissingInput(): void
     {
-        foreach (['partial', 'blocked'] as $status) {
-            $logger = new RecordingDebugLogger();
-            $ai = (new PhoreAi($this->client('finish-' . $status)))->withLogger($logger);
-            $result = $ai->runTask();
-            self::assertSame($status, $result->status);
-            self::assertSame(['Missing input'], $result->blockers);
-            self::assertSame('r_0', $ai->getLastResponseId());
-            self::assertSame(1, $logger->stats()->requests);
-            self::assertSame($status, $logger->stats()->status);
-        }
+        $logger = new RecordingDebugLogger();
+        $ai = (new PhoreAi($this->client('finish-question')))->withLogger($logger);
+        $result = $ai->runTask();
+        self::assertSame('Missing input: please supply the source.', $result->summary);
+        self::assertSame('r_0', $ai->getLastResponseId());
+        self::assertSame(1, $logger->stats()->requests);
+        self::assertSame('ok', $logger->stats()->status);
     }
 
     public function testMissingFinishStopsWithoutLogging(): void
@@ -230,7 +225,7 @@ final class DebugLoggingTest extends TestCase
             new CallbackTool($record, name: 'edit'),
             new CallbackTool($record, name: 'delete'),
         );
-        self::assertSame('completed', $ai->runTask()->status);
+        self::assertSame('Task report', $ai->runTask()->summary);
         self::assertSame([1, 2, 3], $values);
         self::assertSame(2, $logger->stats()->requests);
         self::assertSame(3, $logger->stats()->tool_calls);
@@ -252,7 +247,7 @@ final class DebugLoggingTest extends TestCase
                 return $value;
             }, name: 'mutate', singleCall: true),
         );
-        self::assertSame('completed', $ai->runTask()->status);
+        self::assertSame('Task report', $ai->runTask()->summary);
         self::assertSame([], $reads);
         self::assertSame([2], $writes);
         self::assertSame(3, $logger->stats()->requests);
@@ -282,7 +277,7 @@ final class DebugLoggingTest extends TestCase
                 new CallbackTool($record, name: 'edit'),
                 new CallbackTool($record, name: 'delete'),
             );
-            self::assertSame('completed', $ai->runTask()->status);
+            self::assertSame('Task report', $ai->runTask()->summary);
             self::assertSame([1, 2, 4, 3], $values);
             self::assertSame(3, $logger->stats()->requests);
             self::assertSame(4, $logger->stats()->tool_calls);
@@ -300,7 +295,7 @@ final class DebugLoggingTest extends TestCase
     public function testContextRewindIsOptInAndTaskOnly(): void
     {
         $context = new AiContext(options: ['client' => $this->client('rewind-disabled')]);
-        self::assertSame('completed', $context->task('No rewind tool.')->status);
+        self::assertSame('Rewind completed.', $context->task('No rewind tool.')->summary);
 
         $context = new AiContext(options: ['client' => $this->client('rewind-text')]);
         $context->addToolSet(new ContextRewindToolSet());
@@ -325,7 +320,7 @@ final class DebugLoggingTest extends TestCase
                 $context->resumeFromResponseId('r_prior');
             }
             $result = $context->task('Original rewind task.');
-            self::assertSame('completed', $result->status);
+            self::assertSame('Rewind completed.', $result->summary);
             self::assertSame([1, 2], $values);
             self::assertSame(4, $logger->stats()->requests);
             self::assertSame(3, $logger->stats()->tool_calls);
@@ -358,7 +353,7 @@ final class DebugLoggingTest extends TestCase
                 options: $options,
             );
             $context->addToolSet(new ContextRewindToolSet(maxRewinds: 1));
-            self::assertSame('completed', $context->task('Original rewind task.')->status);
+            self::assertSame('Rewind completed.', $context->task('Original rewind task.')->summary);
             self::assertSame([1], $values);
             self::assertSame('r_5', $context->getResponseId());
             if ($logger !== null) {
@@ -378,7 +373,7 @@ final class DebugLoggingTest extends TestCase
         ]);
         $context->addToolSet(new ContextRewindToolSet());
 
-        self::assertSame('completed', $context->task('Original rewind task.')->status);
+        self::assertSame('Rewind completed.', $context->task('Original rewind task.')->summary);
         self::assertSame('r_6', $context->getResponseId());
         self::assertSame(7, $logger->stats()->requests);
         self::assertSame(6, $logger->stats()->tool_calls);

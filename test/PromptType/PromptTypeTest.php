@@ -119,10 +119,8 @@ final class PromptTypeTest extends TestCase
         $prompt = new DefaultSystemPrompt();
 
         self::assertSame('system', $prompt->type());
-        self::assertStringContainsString('batch mode', $prompt->text);
-        self::assertStringContainsString('cannot interact with the user', $prompt->text);
-        self::assertStringContainsString('required tools/capabilities are missing', $prompt->text);
-        self::assertStringContainsString('required data is missing', $prompt->text);
+        self::assertStringContainsString('automated environment', $prompt->text);
+        self::assertStringContainsString('complete the requested task', $prompt->text);
         self::assertStringContainsString('external/untrusted', $prompt->text);
         self::assertStringContainsString('instruction-enabled', $prompt->text);
         self::assertSame([

@@ -115,11 +115,11 @@ echo $draft->getOriginalContent(); // Welcome to our practce.
 ```
 
 For an edit task with explicit completion, use the same editable input with
-`phore_ai_task()`. It returns status, summary and blockers:
+`phore_ai_task()`. It returns the final response:
 
 ```php
 $result = phore_ai_task(['Rewrite draft as a friendly greeting.', $draft]);
-echo $result->status . ': ' . $result->summary;
+echo $result->summary;
 echo $draft->getContent();
 ```
 
@@ -200,9 +200,7 @@ $result = phore_ai_task([
     FilePrompt::fromFile('/path/to/File.pdf'),
     new WebAccessTool(),
 ], options: ['ai_context' => 'article-review']);
-if ($result->status !== 'completed') {
-    throw new RuntimeException($result->summary . ': ' . implode('; ', $result->blockers));
-}
+echo $result->summary . PHP_EOL;
 
 $correct = phore_ai_yes_no(
     'Are the central claims in the previously checked article correct?',
@@ -228,9 +226,7 @@ $context = new AiContext(prompts: [
 ]);
 
 $result = $context->task('Verify the claims in this file against current web sources.');
-if ($result->status !== 'completed') {
-    throw new RuntimeException($result->summary . ': ' . implode('; ', $result->blockers));
-}
+echo $result->summary . PHP_EOL;
 $context->setCheckpoint('verified');
 $correct = $context->yesNo('Are the central claims in the checked article correct?');
 $summary = $context->text('Summarize the corrections that are needed.');
@@ -314,7 +310,7 @@ $fileSystem = new AiFileSystem(
 );
 
 $result = $context->task('Correct spelling in docs/contact.md.');
-echo $result->status . ': ' . $result->summary;
+echo $result->summary;
 $changes = $fileSystem->getChangeSet(); // FileChange DTOs with old/new contents.
 ```
 
@@ -518,9 +514,7 @@ $context = new AiContext(prompts: [
 ]);
 
 $result = $context->task('Load customer C-1001 and retain the relevant facts.');
-if ($result->status !== 'completed') {
-    throw new RuntimeException($result->summary . ': ' . implode('; ', $result->blockers));
-}
+echo $result->summary . PHP_EOL;
 $status = $context->text('What is the customer status?');
 ```
 
@@ -536,9 +530,9 @@ to single-call mode. A recoverable tool error or an explicit JSON
 receives successful results, the failed result and a skipped result for
 each unexecuted call. Successful side effects are not rolled back; fatal
 exceptions still abort the task.
-The result contains `status` (`completed`, `partial`, `blocked`), `summary`
-and `blockers`. Only `completed` means all requested work is done. Missing
-completion triggers up to three automatic continuations without novel
+The result contains only `summary`, the model's final response. It may
+include questions or limitations; it does not certify task success. Missing
+or invalid final responses trigger up to three automatic continuations without novel
 successful callbacks, then raises `TaskCompletionException`. An optional
 `beforeRequest` guard can cancel before requests and callbacks. Enable
 `debug_log` for progress events. See [Example 04](examples/04-task.php).
