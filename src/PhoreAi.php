@@ -361,9 +361,11 @@ final class PhoreAi
             ));
             $canBatch = count($callbackTools) > count($singleCallNames);
             $batchInstructions = $canBatch
-                ? 'Batch tool calls whenever their arguments are known, including writes. '
-                    . 'PHP executes callbacks sequentially in the order returned. '
-                    . 'Order calls according to their side effects; wait for results needed to determine later arguments. '
+                ? 'Plan tool calls before executing them. '
+                    . 'Maximize batching of tool calls, including repeated calls to the same tool and write operations. '
+                    . 'Use separate model rounds only when arguments depend on previous tool results '
+                    . 'or a tool must be called alone. '
+                    . 'PHP executes callbacks sequentially in the order returned; order calls according to their side effects. '
                     . 'After a reported error, remaining calls in the batch are skipped. '
                     . 'Inspect all results, preserve successful work and retry only what remains.'
                 : 'Call one tool at a time.';
