@@ -23,7 +23,7 @@ final class TaskCompletion
             'status' => [
                 'type' => 'string',
                 'enum' => ['completed', 'partial', 'blocked'],
-                'description' => 'Actual task outcome after all permitted work and validations.',
+                'description' => 'completed: all required work succeeded; partial: some required work is blocked; blocked: no required work could proceed.',
             ],
             'summary' => [
                 'type' => 'string',
@@ -39,11 +39,17 @@ final class TaskCompletion
         'required' => ['status', 'summary', 'blockers'],
         'additionalProperties' => false,
     ];
-    public const INSTRUCTIONS = 'Complete the requested work and required validations. '
-        . 'Return the final JSON result immediately when done. '
-        . 'Do not repeat successful edits or validations without a concrete reason. '
-        . 'Unfinished executable work is not a blocker. '
-        . 'Report only actual blockers.';
+    public const INSTRUCTIONS = 'Before side effects, determine the full requested scope and required checks. '
+        . 'Resolve uncertainties from context and tools; group essential scope or permission questions before writing. '
+        . 'If answers are essential for safe execution of the task and no clarification tool is available, '
+        . 'return blocked with the questions before writing. '
+        . 'Track pending subtasks and keep using tools until each is done or concretely blocked. '
+        . 'A successful tool call or intermediate result is not task completion. '
+        . 'Isolate unexpected blockers, complete independent permitted work and avoid routine confirmations. '
+        . 'Before final JSON, check the entire original request once, including required validations. '
+        . 'Unfinished executable work is not a blocker. Report only actual blockers. '
+        . 'Return completed only when all required work is done; report unavailable optional checks in the summary. '
+        . 'Stop immediately when done; do not repeat successful work without a concrete reason.';
     private const MAX_CONTINUATIONS = 3;
 
     public ?TaskResultType $result = null;
@@ -159,7 +165,8 @@ final class TaskCompletion
             'role' => 'developer',
             'content' => [[
                 'type' => 'input_text',
-                'text' => 'Continue this unfinished task or return a valid final JSON result if no permitted work remains.',
+                'text' => 'Check the entire original request. Continue any pending executable work; '
+                    . 'otherwise return a valid final JSON result with the actual outcome.',
             ]],
         ]];
     }
