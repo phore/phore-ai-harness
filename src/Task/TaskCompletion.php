@@ -32,14 +32,17 @@ final class TaskCompletion
             'blockers' => [
                 'type' => 'array',
                 'items' => ['type' => 'string'],
-                'description' => 'Remaining work and reasons; empty only for completed.',
+                'description' => 'Concrete obstacles preventing further execution, '
+                    . 'not merely unfinished work; empty only for completed.',
             ],
         ],
         'required' => ['status', 'summary', 'blockers'],
         'additionalProperties' => false,
     ];
-    public const INSTRUCTIONS = 'Complete all permitted work, including required validations, '
-        . 'before returning the final result. Report any remaining blockers.';
+    public const INSTRUCTIONS = 'Continue using tools until no permitted work remains. '
+        . 'Never stop after completing only a subtask. '
+        . 'Unfinished work is not a blocker. '
+        . 'Report only blockers that actually prevent further execution.';
     private const MAX_CONTINUATIONS = 3;
 
     public ?TaskResultType $result = null;
