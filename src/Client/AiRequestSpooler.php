@@ -109,14 +109,20 @@ final class AiRequestSpooler
 
                         $response = $this->responseFromContext($curl, $context);
                         $this->client->assertSuccessfulResponse($response);
-                        $responses[$context->index] = $response;
                         $failed = $context->stream && ($context->streamContext->failed || $context->streamContext->completedBody === null);
                     } finally {
                         GlobalUsage::instance()->finish(
                             $context->usageCall, $response?->body ?? $context->streamContext?->completedBody, $failed,
                         );
+                        $this->client->traceCompletedCall(
+                            $curl, $context->rawRequest, $response, $failed,
+                            $context->streamContext?->headers ?? $context->headers,
+                            $context->streamContext?->rawBody ?? (string) curl_multi_getcontent($curl),
+                            $context->streamContext?->completedBody,
+                        );
                     }
 
+                    $responses[$context->index] = $response;
                     if ($context->onResponse !== null) {
                         ($context->onResponse)($response, $context->index);
                     }
@@ -132,9 +138,11 @@ final class AiRequestSpooler
                 }
             }
         } finally {
+            $traceError = null;
             foreach ($contexts as $context) {
                 // Other handles may already have completed when a user callback throws.
                 $body = $context->streamContext?->completedBody;
+                $response = null;
                 $failed = true;
                 try {
                     if ($context->stream) {
@@ -152,10 +160,25 @@ final class AiRequestSpooler
                     // Preserve the original exception while accounting for available usage.
                 }
                 GlobalUsage::instance()->finish($context->usageCall, $body, $failed);
-                curl_multi_remove_handle($multi, $context->curl);
+                // Auch bei Trace-Fehlern die übrigen Handles und Usage abschließen.
+                try {
+                    $this->client->traceCompletedCall(
+                        $context->curl, $context->rawRequest, $response, $failed,
+                        $context->streamContext?->headers ?? $context->headers,
+                        $context->streamContext?->rawBody ?? (string) curl_multi_getcontent($context->curl),
+                        $body,
+                    );
+                } catch (Throwable $error) {
+                    $traceError ??= $error;
+                } finally {
+                    curl_multi_remove_handle($multi, $context->curl);
+                }
             }
             $this->queue = [];
             curl_multi_close($multi);
+            if ($traceError !== null) {
+                throw $traceError;
+            }
         }
 
         if ($firstUnhandledError !== null) {
@@ -183,7 +206,7 @@ final class AiRequestSpooler
             'onResponse' => $entry['onResponse'],
             'onError' => $entry['onError'],
             'headers' => [],
-            'rawBody' => '',
+            'rawRequest' => null,
             'streamContext' => $streamContext,
             'curl' => null,
         ];
@@ -197,10 +220,13 @@ final class AiRequestSpooler
                 true,
                 $context->streamContext->headers,
                 $this->client->createStreamWriteFunction($context->streamContext, $context->onEvent),
+                $context->rawRequest,
             );
         }
 
-        return $this->client->createCurlHandle($context->request, false, $context->headers);
+        return $this->client->createCurlHandle(
+            $context->request, false, $context->headers, rawRequest: $context->rawRequest,
+        );
     }
 
     private function executeMultiHandle(\CurlMultiHandle $multi): void
