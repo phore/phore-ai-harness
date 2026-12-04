@@ -30,7 +30,12 @@ if (str_starts_with($scenario, 'rewind-')) {
         ($item['role'] ?? null) === 'developer'
         && str_starts_with($item['content'][0]['text'] ?? '', 'Context checkpoint: ')
     ));
-    $toolNames = array_column($request['tools'] ?? [], 'name');
+    $choice = $request['tool_choice'] ?? null;
+    $toolNames = match (true) {
+        is_array($choice) && ($choice['type'] ?? null) === 'allowed_tools' => array_column($choice['tools'], 'name'),
+        $choice === 'none' => [],
+        default => array_column($request['tools'] ?? [], 'name'),
+    };
     $hasRewind = in_array('context_rewind', $toolNames, true);
     $format = $request['text']['format']['name'] ?? null;
     $round = 0;
