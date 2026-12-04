@@ -10,7 +10,7 @@ require dirname(__DIR__) . '/vendor/autoload.php';
 // here once; normal calls should only set the options they actually need.
 echo phore_ai_text('Schreibe ein vierzeiliges Gedicht über einen verregneten Herbstmorgen.', [
     'client' => null,
-    'model' => 'gpt-5-mini',
+    'model' => 'gpt-5.4-mini',
     'reasoning' => ['effort' => 'medium'],
     'timeout' => 120,
     'connect_timeout' => 10,

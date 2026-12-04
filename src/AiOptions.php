@@ -39,7 +39,7 @@ final readonly class AiOptions
      * @param int|null $maxCallbackRounds Positive limit per operation, or null for unlimited callback rounds.
      * @param int|null|false $compactionThreshold Positive token threshold, null to disable, false to inherit.
      * @throws InvalidArgumentException For non-positive timeout or limit values.
-     * @example $options = new AiOptions(model: 'gpt-5-mini', debugLog: true);
+     * @example $options = new AiOptions(model: 'gpt-5.4-mini', debugLog: true);
      * @see fromArray()
      */
     public function __construct(
@@ -80,7 +80,7 @@ final readonly class AiOptions
      *
      * @param array<string, mixed>|self $options
      * @throws InvalidArgumentException For unknown keys or invalid value types.
-     * @example $options = AiOptions::fromArray(['model' => 'gpt-5-mini']);
+     * @example $options = AiOptions::fromArray(['model' => 'gpt-5.4-mini']);
      * @example $same = AiOptions::fromArray($options);
      * @see toArray()
      */

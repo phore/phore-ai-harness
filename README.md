@@ -19,7 +19,7 @@ shown once here, directly on the call:
 ```php
 echo phore_ai_text('Write a four-line poem about a rainy autumn morning.', [
     'client' => null,
-    'model' => 'gpt-5-mini',
+    'model' => 'gpt-5.4-mini',
     'reasoning' => ['effort' => 'medium'],
     'timeout' => 120,
     'connect_timeout' => 10,
@@ -329,10 +329,9 @@ history, path restrictions and the full API.
 ### State, checkpoints and sessions
 
 `setCheckpoint()` and `rollback()` preserve and restore the conversation cursor
-and its applied catalog state. They do not undo file writes, tool side effects
-or incurred cost. `clone $context`
-creates an independent cursor/checkpoint branch while external dependencies are
-still shared.
+and its applied catalog and tool-definition state. They do not undo file
+writes, tool side effects or incurred cost. `clone $context` creates an
+independent cursor/checkpoint branch while external dependencies are still shared.
 
 For a chat that spans HTTP requests, persist the exported state in the session
 and rebuild the same prepared prompt/tool setup before importing it:
@@ -350,7 +349,8 @@ $_SESSION['ai_state'] = $context->exportState();
 ```
 
 The export contains provider/cursor metadata, checkpoints and the applied skill
-catalog fingerprints, not prompts, skill files, tools, client or model.
+catalog and function definition fingerprints, not prompts, skill files, tool
+schemas, client or model.
 Provider/setup mismatches fail by default; provider-side response retention
 still limits how long a cursor can be resumed. Rebuild the prepared configuration
 that matches the export, including skills. Changing that setup after export can
@@ -369,7 +369,7 @@ use Phore\AiHarness\PromptType\DeveloperPrompt;
 
 $context = new AiContext(
     prompts: [new DeveloperPrompt('You assist a source code editor.')],
-    options: ['model' => 'gpt-5-mini', 'timeout' => 30],
+    options: ['model' => 'gpt-5.4-mini', 'timeout' => 30],
 );
 $context->text('Initialize the editor context.');
 $baseId = $context->getResponseId();
@@ -377,7 +377,7 @@ $baseId = $context->getResponseId();
 // In another HTTP request, rebuild the same configuration first.
 $context = new AiContext(
     prompts: [new DeveloperPrompt('You assist a source code editor.')],
-    options: ['model' => 'gpt-5-mini', 'timeout' => 30],
+    options: ['model' => 'gpt-5.4-mini', 'timeout' => 30],
 );
 $context->resumeFromResponseId($baseId);
 $suggestion = $context->text('Complete this expression: const value =');
@@ -391,7 +391,9 @@ clears checkpoints and queued source prompts, and does not validate the
 setup hash. The existing developer history is reused, so prepared developer
 rules and the skill catalog must match the resumed conversation. Use
 export/import for checkpoint persistence, setup validation and the applied
-catalog fingerprint; the rebuilt setup must still match the exported setup.
+catalog and function definition fingerprints. A bare response ID redeclares
+active function definitions once; a state export avoids
+that repeat. The rebuilt setup must still match the exported setup.
 Only use IDs authorized by your application for the current user/scope.
 Provider retention and context limits still apply; reusing an ID does not
 guarantee cached input. The usage export includes `cachedInputTokens` for the
@@ -447,10 +449,25 @@ $third = $context->text('Explain the trade-offs in more detail.');
 ```
 
 OpenAI retains developer messages in chained history, but does not carry
-top-level `instructions` forward. The harness therefore supplies operation
-instructions and tool definitions again on each relevant request. It does not
-copy tool results or loaded skills into developer messages. Without explicit
-application instructions, a new root receives `DefaultDeveloperPrompt` once.
+top-level `instructions` forward. The harness supplies operation instructions on
+each relevant request. It does not copy tool results or loaded skills into
+developer messages. Without explicit application instructions, a new root
+receives `DefaultDeveloperPrompt` once.
+
+### Function tool definitions
+
+The harness requires GPT-5.4 or newer (default: `gpt-5.4-mini`). Unsupported
+models raise `InvalidArgumentException` before the provider request. Function
+schemas are appended via developer-role `additional_tools` input items only
+at first use or when a schema changes.
+Callback rounds and subsequent operations reuse the declarations through
+`previous_response_id`. `tool_choice` restricts callable tools to the current
+operation, including when a previously declared tool is no longer active.
+Local callback registration remains unchanged.
+
+Hosted tools retain request-level configuration, including MCP connections
+and resource-specific settings. See [OpenAI's append-only integration guide](https://developers.openai.com/api/docs/guides/keep-prefix-unchanged)
+and [additional tools](https://developers.openai.com/api/docs/guides/tools-tool-search#add-tools-at-a-specific-point-in-the-input).
 
 Keep the initial developer messages, tool definitions and their order stable.
 Output-format and reasoning-setting changes can also change the provider's
@@ -718,7 +735,7 @@ streaming, images and `AiRequestSpooler`. No setup is required.
 
 ```php
 phore_ai_text('First task');
-phore_ai_text('Second task', ['model' => 'gpt-5-nano']);
+phore_ai_text('Second task', ['model' => 'gpt-5.4-nano']);
 
 $stats = get_ai_usage_stats();
 printf(

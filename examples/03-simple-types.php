@@ -9,7 +9,7 @@ require dirname(__DIR__) . '/vendor/autoload.php';
 
 $context = new AiContext(
     prompts: ['Kontext: Ein Fachartikel für Praxisinhaber wird klassifiziert.'],
-    options: ['model' => 'gpt-5-mini'],
+    options: ['model' => 'gpt-5.4-mini'],
 );
 
 $tag = $context->choice('Welcher Tag passt am besten?', ['news', 'guide', 'review']);
@@ -23,7 +23,7 @@ $tag = $context->choice(
         'guide' => 'Konkrete Anleitung oder Vorgehensweise.',
         'review' => 'Bewertung oder Vergleich.',
     ],
-    options: ['model' => 'gpt-5-mini'],
+    options: ['model' => 'gpt-5.4-mini'],
 );
 // returns: 'guide'
 
@@ -81,7 +81,7 @@ $maybeScore = $context->score(
 if (isset($argv[1])) {
     $imageContext = new AiContext(
         prompts: [ImagePrompt::fromFile($argv[1])],
-        options: ['model' => 'gpt-5-mini'],
+        options: ['model' => 'gpt-5.4-mini'],
     );
 
     $hasForm = $imageContext->yesNo('Ist auf dem Screenshot ein Formular sichtbar?', allowNull: true);

@@ -36,8 +36,9 @@ use Phore\AiHarness\ToolType\ToolType;
  *
  * Constructor prompts form the prepared context. DeveloperPrompt and source
  * prompts are sent once at the root and retained through previous_response_id.
- * Tools and AiInstruction are supplied on each applicable request. Skill
- * catalog updates are appended only when the catalog changes.
+ * Function definitions are appended once; active tools and
+ * AiInstruction remain operation-scoped. Skill catalog updates are appended
+ * only when the catalog changes.
  *
  * Cloning copies the cursor, prompt stack and checkpoints, not external service
  * state, callback closure state, files or provider caches. A context is not a
@@ -72,11 +73,13 @@ final class AiContext
     private mixed $clientSelection = null;
     private ?string $responseId = null;
     private ?ConversationSigner $conversationSigner = null;
-    /** @var list<array{name: ?string, responseId: ?string, skillCatalogHash: ?string}> */
+    /** @var list<array{name: ?string, responseId: ?string, skillCatalogHash: ?string, toolDefinitionHashes: ?array<string, string>}> */
     private array $checkpoints = [];
     private bool $running = false;
     private ?string $lastLoggedSkillCatalogHash = null;
     private ?string $appliedSkillCatalogHash = null;
+    /** @var array<string, string>|null */
+    private ?array $appliedToolDefinitionHashes = [];
 
     /**
      * Prepare reusable prompt/tool context and common defaults without a request.
@@ -89,7 +92,7 @@ final class AiContext
      * @param string|PromptType|ToolType|array<int, string|PromptType|ToolType> $prompts Reusable context items.
      * @param AiOptions|array<string, mixed> $options Common context defaults.
      * @throws InvalidArgumentException For invalid prompts, options or duplicate/reserved callback tools.
-     * @example $context = new AiContext(prompts: [$skill, $tool], options: ['model' => 'gpt-5-mini']);
+     * @example $context = new AiContext(prompts: [$skill, $tool], options: ['model' => 'gpt-5.4-mini']);
      * @see AiOptions::fromArray()
      * @see Toolkit::normalizePromptItems()
      */
@@ -181,6 +184,7 @@ final class AiContext
             'name' => $name,
             'responseId' => $this->responseId,
             'skillCatalogHash' => $this->appliedSkillCatalogHash,
+            'toolDefinitionHashes' => $this->appliedToolDefinitionHashes,
         ];
 
         return $this;
@@ -189,8 +193,9 @@ final class AiContext
     /**
      * Restore a named checkpoint, or the most recently set marker when omitted.
      * Markers are not consumed; repeated rollback restores the same position.
-     * This restores the response cursor and applied catalog fingerprint, never files, prompt/tool defaults,
-     * accrued usage/costs or external effects. The next request forms a branch.
+     * Restores the response cursor and applied catalog/tool fingerprints, never
+     * files, prompt/tool defaults, usage/costs or external effects. The next
+     * request forms a branch.
      *
      * @return $this
      * @throws LogicException If no matching checkpoint exists or a call is running.
@@ -208,6 +213,7 @@ final class AiContext
             if ($name === null || $checkpoint['name'] === $name) {
                 $this->responseId = $checkpoint['responseId'];
                 $this->appliedSkillCatalogHash = $checkpoint['skillCatalogHash'];
+                $this->appliedToolDefinitionHashes = $checkpoint['toolDefinitionHashes'];
 
                 return $this;
             }
@@ -282,7 +288,8 @@ final class AiContext
      * Null starts a new root. Rebuild the identical prompt/tool configuration,
      * including the skill catalog already applied at this cursor. The initial
      * DeveloperPrompt rules must exist in that response history. Use exportState()
-     * and importState() to preserve a mutable catalog fingerprint across requests.
+     * and importState() to preserve catalog and tool fingerprints across requests.
+     * Resuming a bare ID redeclares active function tools once.
      * Unlike importState(), this does not verify a setup hash or restore
      * checkpoints. Existing checkpoints and queued source prompts are cleared
      * on success. No provider call is made.
@@ -313,6 +320,7 @@ final class AiContext
         $catalogHash = $responseId === null ? null : $this->skillCatalogHash();
         $this->responseId = $responseId;
         $this->appliedSkillCatalogHash = $catalogHash;
+        $this->appliedToolDefinitionHashes = $responseId === null ? [] : null;
         $this->checkpoints = [];
         $this->pendingPrompts = [];
 
@@ -445,7 +453,7 @@ final class AiContext
      * @return $this
      * @throws LogicException If a conversation has already been initialized.
      * @throws InvalidArgumentException For invalid options or duplicate context items.
-     * @example $context->configurePrepared(new DeveloperPrompt('Project rules'), ['model' => 'gpt-5-mini']);
+     * @example $context->configurePrepared(new DeveloperPrompt('Project rules'), ['model' => 'gpt-5.4-mini']);
      * @see AiOptions::fromArray()
      * @see withPrepared()
      */
@@ -560,8 +568,8 @@ final class AiContext
      * The export intentionally contains no prompt, tool, client or model
      * configuration. The application rebuilds those from code before import.
      * A setup hash protects against resuming with changed prepared prompts/tools.
-     * The applied skill catalog fingerprint and checkpoint fingerprints travel
-     * with their provider cursors, so pending catalog updates are not lost.
+     * Applied skill catalog and function definition hashes travel with their
+     * provider cursors, so pending catalog and tool updates are not lost.
      *
      * With signing configured, the complete JSON state is authenticated.
      *
@@ -584,6 +592,7 @@ final class AiContext
             'state' => [
                 'responseId' => $this->responseId,
                 'skillCatalogHash' => $this->appliedSkillCatalogHash,
+                'toolDefinitionHashes' => $this->appliedToolDefinitionHashes,
                 'checkpoints' => $this->checkpoints,
             ],
         ]);
@@ -650,6 +659,7 @@ final class AiContext
 
         $this->responseId = $decoded['state']['responseId'];
         $this->appliedSkillCatalogHash = $decoded['state']['skillCatalogHash'];
+        $this->appliedToolDefinitionHashes = $decoded['state']['toolDefinitionHashes'];
         $this->checkpoints = $decoded['state']['checkpoints'];
 
         return $this;
@@ -720,7 +730,7 @@ final class AiContext
                     $this->lastLoggedSkillCatalogHash = $hash;
                 }
             }
-            $ai = $ai->with(...$items)->withPreviousResponseId($this->responseId);
+            $ai = $ai->with(...$items)->withPreviousResponseId($this->responseId, $this->appliedToolDefinitionHashes);
             if ($format !== null) {
                 $ai = $ai->withOutput($format);
             }
@@ -732,6 +742,7 @@ final class AiContext
             if ($ai !== null && $ai->getLastResponseId() !== null) {
                 $this->responseId = $ai->getLastResponseId();
                 $this->appliedSkillCatalogHash = $skillCatalogHash;
+                $this->appliedToolDefinitionHashes = $ai->getLastToolDefinitionHashes();
                 $this->pendingPrompts = [];
             }
             $this->running = false;
@@ -867,7 +878,8 @@ final class AiContext
      *   state: array{
      *     responseId: ?string,
      *     skillCatalogHash: ?string,
-     *     checkpoints: list<array{name: ?string, responseId: ?string, skillCatalogHash: ?string}>
+     *     toolDefinitionHashes: ?array<string, string>,
+     *     checkpoints: list<array{name: ?string, responseId: ?string, skillCatalogHash: ?string, toolDefinitionHashes: ?array<string, string>}>
      *   }
      * }
      */
@@ -922,6 +934,7 @@ final class AiContext
             throw new ResumeStateException('AI context state skillCatalogHash must be a SHA-256 hash or null.');
         }
 
+        $toolDefinitionHashes = $this->decodeToolDefinitionHashes($payload);
         $checkpoints = [];
         foreach ($payload['checkpoints'] as $checkpoint) {
             if (
@@ -946,7 +959,12 @@ final class AiContext
             if ($checkpointHash !== null && (!is_string($checkpointHash) || preg_match('/^[a-f0-9]{64}$/', $checkpointHash) !== 1)) {
                 throw new ResumeStateException('AI context checkpoint skillCatalogHash must be a SHA-256 hash or null.');
             }
-            $checkpoints[] = ['name' => $name, 'responseId' => $responseId, 'skillCatalogHash' => $checkpointHash];
+            $checkpoints[] = [
+                'name' => $name,
+                'responseId' => $responseId,
+                'skillCatalogHash' => $checkpointHash,
+                'toolDefinitionHashes' => $this->decodeToolDefinitionHashes($checkpoint),
+            ];
         }
 
         return [
@@ -957,9 +975,35 @@ final class AiContext
             'state' => [
                 'responseId' => $payload['responseId'],
                 'skillCatalogHash' => $catalogHash,
+                'toolDefinitionHashes' => $toolDefinitionHashes,
                 'checkpoints' => $checkpoints,
             ],
         ];
+    }
+
+    /** @return array<string, string>|null */
+    private function decodeToolDefinitionHashes(array $cursor): ?array
+    {
+        if ($cursor['responseId'] === null) {
+            return [];
+        }
+
+        // Ältere State-Exports und reine Response-IDs kennen die History nicht.
+        $hashes = $cursor['toolDefinitionHashes'] ?? null;
+        if ($hashes === null) {
+            return null;
+        }
+        if (!is_array($hashes)) {
+            throw new ResumeStateException('AI context toolDefinitionHashes must be a map or null.');
+        }
+        foreach ($hashes as $name => $hash) {
+            if (!is_string($name) || preg_match('/\Afunction:[a-zA-Z0-9_-]{1,64}\z/', $name) !== 1
+                || !is_string($hash) || preg_match('/\A[a-f0-9]{64}\z/', $hash) !== 1) {
+                throw new ResumeStateException('AI context contains an invalid tool definition fingerprint.');
+            }
+        }
+
+        return $hashes;
     }
 
     private function skillCatalogHash(): ?string
@@ -996,6 +1040,7 @@ final class AiContext
         if ($options->onMismatch === ResumeOptions::ON_MISMATCH_RESTART) {
             $this->responseId = null;
             $this->appliedSkillCatalogHash = null;
+            $this->appliedToolDefinitionHashes = [];
             $this->checkpoints = [];
 
             return $this;
