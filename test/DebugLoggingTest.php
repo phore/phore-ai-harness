@@ -254,6 +254,12 @@ final class DebugLoggingTest extends TestCase
         self::assertSame(1, $logger->stats()->tool_calls);
         self::assertSame(1, $logger->stats()->retries);
         self::assertSame('r_2', $ai->getLastResponseId());
+        $rejections = array_values(array_filter(
+            $logger->events,
+            static fn (LogEvent $event): bool => $event->type === 'warning' && isset($event->context['call_ids']),
+        ));
+        self::assertCount(1, $rejections);
+        self::assertCount(2, $rejections[0]->context['call_ids']);
     }
 
     public function testBatchStopsAfterReportedFailureAndResumesWithoutRepeatingSuccess(): void
@@ -289,6 +295,12 @@ final class DebugLoggingTest extends TestCase
             self::assertCount(1, $skipped);
             self::assertSame('delete_3', $skipped[0]->context['call_id']);
             self::assertSame('edit_2', $skipped[0]->context['failed_call_id']);
+            $failures = array_values(array_filter(
+                $logger->events,
+                static fn (LogEvent $event): bool => $event->type === 'tool_result_error',
+            ));
+            self::assertCount(1, $failures);
+            self::assertSame('edit_2', $failures[0]->context['call_id']);
         }
     }
 
