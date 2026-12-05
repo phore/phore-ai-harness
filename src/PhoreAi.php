@@ -370,7 +370,8 @@ final class PhoreAi
                     . 'After a reported error, remaining calls in the batch are skipped. '
                     . 'Inspect all results, preserve successful work and retry only what remains.'
                 : 'Call one tool at a time.';
-            $batchInstructions .= ' Keep write batches within the output budget; split large edits across responses.';
+            $batchInstructions .= ' Edit one file per response by default; batch across files only for small changes.'
+                . ' Keep writes within the output budget; split large edits across responses.';
             if ($canBatch && $singleCallNames !== []) {
                 $batchInstructions .= ' Call these tools alone in a separate response: '
                     . implode(', ', $singleCallNames) . '.';

@@ -45,7 +45,8 @@ final class AiFileSystemToolSet implements AiToolSet
             new CallbackTool(
                 [$this, 'editBatch'],
                 'filesystem_edit',
-                'Group exact replacements or a sole full rewrite per UTF-8 file. Each entry uses its current file state. '
+                'Edit one file by default; batch across files only for small changes. '
+                    . 'Group exact replacements or a sole full rewrite per UTF-8 file. Each entry uses its current file state. '
                     . 'Use verified and diff instead of rereading to confirm edits; diffTruncated affects display only.',
             ),
             new CallbackTool(
@@ -181,7 +182,7 @@ final class AiFileSystemToolSet implements AiToolSet
     /**
      * Apply edits to multiple files in order.
      * @param string $fileSystemId Registered filesystem ID.
-     * @param \Phore\AiHarness\FileSystem\Dto\EditRequest[] $requests Batch known requests in order; non-empty, limits per entry.
+     * @param \Phore\AiHarness\FileSystem\Dto\EditRequest[] $requests Non-empty ordered file edit requests; limits per entry.
      * @return array<string, mixed> Indexed results in input order.
      * @throws RecoverableToolException After all requests are attempted if any recoverable error occurs.
      * @example $tools->editBatch('backend', [['path' => 'docs/a.md', 'edits' => [['search' => 'Old', 'replacement' => 'New']]]]);
