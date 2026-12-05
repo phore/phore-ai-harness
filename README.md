@@ -34,6 +34,11 @@ Use the optional context or per-call option `max_output_tokens` (positive
 integer) to limit output. Null or omission uses the provider default.
 Use `max_callback_rounds` (positive integer) to bound callback rounds per
 operation, including corrections. Null or omission allows unlimited rounds.
+Tasks batch independent calls and split large writes across responses.
+For tasks with only local callback tools, a response cut off by
+`max_output_tokens` is retried up to twice from the same parent with a smaller
+batch instruction. No incomplete callbacks run; the token cap and prior
+successful callbacks remain unchanged. Other failures are not retried.
 
 ### API credentials
 

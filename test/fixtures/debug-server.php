@@ -13,6 +13,8 @@ if ($scenario === 'transport') {
     return;
 }
 $output = [];
+$status = 'completed';
+$incompleteReason = null;
 $text = "First line\nSecond line";
 $toolScenario = in_array($scenario, ['retry', 'limit', 'business', 'task', 'internal', 'binding', 'named', 'serialize', 'two-errors', 'invalid-json'], true);
 // Finite fixture: even a broken round limit cannot hang the test suite.
@@ -168,6 +170,47 @@ if (str_starts_with($scenario, 'rewind-')) {
             $require($parent === 'r_4', 'Limit failure must continue current branch');
             $checkError('rewind_limit', 'limit (1) reached');
         }
+    }
+} elseif (str_starts_with($scenario, 'output-limit')) {
+    $parent = $request['previous_response_id'] ?? null;
+    $retry = str_contains($request['instructions'] ?? '', 'The previous response hit the output token limit;');
+    $expectedCalls = match ($round) {
+        0 => [],
+        1 => ['call_0'],
+        2 => ['call_1'],
+        default => ['invalid'],
+    };
+    $inputs = array_values(array_filter(
+        $request['input'] ?? [],
+        static fn (array $item): bool => ($item['type'] ?? null) === 'function_call_output',
+    ));
+    if ($round > 2 || $parent !== ($round === 0 ? null : 'r_' . ($round - 1))
+        || array_column($inputs, 'call_id') !== $expectedCalls
+        || array_column($inputs, 'output') !== ($round === 0 ? [] : [(string) $round])
+        || ($request['max_output_tokens'] ?? null) !== 128
+        || ($request['text']['format']['name'] ?? null) !== 'TaskResultType'
+        || !str_contains($request['instructions'] ?? '', 'split large edits across responses')) {
+        http_response_code(400);
+        echo '{"error":{"message":"Wrong output-limit recovery request"}}';
+        return;
+    }
+    $text = '';
+    if ($scenario !== 'output-limit' || ($round < 2 && !$retry)) {
+        $status = 'incomplete';
+        $incompleteReason = $scenario === 'output-limit-filter' ? 'content_filter' : 'max_output_tokens';
+        if ($scenario !== 'output-limit-exhausted') {
+            // Ein formal gültiger und ein abgeschnittener Call: beide dürfen nie laufen.
+            $output[] = ['type' => 'function_call', 'name' => 'sample', 'call_id' => 'discard_1', 'arguments' => '{"value":99}'];
+            $output[] = ['type' => 'function_call', 'name' => 'sample', 'call_id' => 'discard_2', 'arguments' => '{"value":'];
+        }
+    } elseif ($round < 2) {
+        $output[] = [
+            'type' => 'function_call', 'name' => 'sample', 'call_id' => 'call_' . $round,
+            'arguments' => json_encode(['value' => $round + 1], JSON_THROW_ON_ERROR),
+        ];
+    } else {
+        $text = '{"summary":"Task report"}';
+        $phase = 'final_answer';
     }
 } elseif (str_starts_with($scenario, 'finish-')) {
     $limit = match ($scenario) {
@@ -329,7 +372,10 @@ if ($text !== '') {
         'content' => [['type' => 'output_text', 'text' => $text]],
     ];
 }
-$body = ['id' => 'r_' . $round, 'status' => 'completed', 'output' => $output];
+$body = ['id' => ($status === 'completed' ? 'r_' : 'discarded_') . $round, 'status' => $status, 'output' => $output];
+if ($incompleteReason !== null) {
+    $body['incomplete_details'] = ['reason' => $incompleteReason];
+}
 if ($scenario !== 'no-usage') {
     $body['usage'] = ['input_tokens' => 10, 'output_tokens' => 2, 'total_tokens' => 12];
 }
@@ -339,7 +385,7 @@ if ($request['stream'] ?? false) {
         echo 'data: ' . json_encode(['type' => 'response.output_text.delta', 'delta' => $delta]) . "\n\n";
         flush();
     }
-    echo 'data: ' . json_encode(['type' => 'response.completed', 'response' => $body]) . "\n\n";
+    echo 'data: ' . json_encode(['type' => 'response.' . $status, 'response' => $body]) . "\n\n";
 } else {
     header('Content-Type: application/json');
     echo json_encode($body);
