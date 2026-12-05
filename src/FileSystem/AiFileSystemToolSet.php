@@ -13,8 +13,6 @@ use RuntimeException;
 
 final class AiFileSystemToolSet implements AiToolSet
 {
-    private const BATCH_INSTRUCTIONS = ' Group known requests in one ordered requests array. Each entry is processed in order with its own limits. Recoverable errors are returned per entry; later entries still run.';
-
     /** @var array<string, AiFileSystem> */
     private array $fileSystems = [];
 
@@ -27,54 +25,43 @@ final class AiFileSystemToolSet implements AiToolSet
             new CallbackTool(
                 [$this, 'listFileSystems'],
                 'filesystem_list_systems',
-                'List AI filesystems with IDs, descriptions, root status and explicit files.',
+                'List registered AI filesystems (IDs, descriptions, root status, explicit files).',
             ),
             new CallbackTool(
                 [$this, 'listBatch'],
                 'filesystem_list',
-                'List files or directories for multiple requests in one AI filesystem with bounded pagination. Use path="" for the root, never ".". Follow nextOffset for each request.'
-                    . self::BATCH_INSTRUCTIONS,
+                'List file/directory pages. Use path="" for root, not "."; follow nextOffset.',
             ),
             new CallbackTool(
                 [$this, 'grepBatch'],
                 'filesystem_grep',
-                'Search literal text for multiple requests with bounded, match-centered UTF-8 excerpts. Use before=0 and after=0 unless context is needed; glob="" means all allowed files. Follow nextOffset; inspect excerptTruncated and scanComplete per request.'
-                    . self::BATCH_INSTRUCTIONS,
+                'Search literal text with match-centered UTF-8 excerpts. Follow nextOffset; check excerptTruncated and scanComplete.',
             ),
             new CallbackTool(
                 [$this, 'readBatch'],
                 'filesystem_read',
-                'Read UTF-8 line windows from multiple files or locations. For each request, start with startByte=0 and follow nextStartLine and nextStartByte when hasMore is true. startByte is a zero-based byte position inside startLine, never an original-file offset. Only content is file text; check contentHash when continuing.'
-                    . self::BATCH_INSTRUCTIONS,
+                'Read UTF-8 line windows. While hasMore, follow nextStartLine/nextStartByte and check contentHash. Only content is file text.',
             ),
             new CallbackTool(
                 [$this, 'editBatch'],
                 'filesystem_edit',
-                'Apply exact replacements or one full rewrite per editable UTF-8 file. Group all edits for each file in one request. Each entry uses the file state at that entry. Successful edits are verified automatically against saved bytes. Use the bounded diff and verified flag; do not reread solely to confirm a successful edit. diffTruncated limits the displayed diff, not verification.'
-                    . self::BATCH_INSTRUCTIONS . ' Successful mutations remain applied; inspect failed requests before retrying only those still needed.',
+                'Group exact replacements or a sole full rewrite per UTF-8 file. Each entry uses its current file state. '
+                    . 'Use verified and diff instead of rereading to confirm edits; diffTruncated affects display only.',
             ),
             new CallbackTool(
                 [$this, 'fileOperations'],
                 'filesystem_operations',
-                'Batch basic file and directory mutations in one filesystem. '
-                    . 'Group known operations in one ordered list; each runs against the state left by earlier operations. '
-                    . 'Operations: create_file, delete_file, move_file, create_directory, delete_directory, move_directory. '
-                    . 'Use targetPath only for moves and content only for create_file; otherwise pass null. '
-                    . 'Existing policies apply: no overwrites, symlinks or recursive deletion; parents must exist. '
-                    . 'Recoverable errors are reported per operation, and remaining operations still run. '
-                    . 'Inspect failures before retrying only the operations still needed.',
+                'Create, delete or move files/directories in order. No overwrites, symlinks or recursive deletion; parents must exist.',
             ),
             new CallbackTool(
                 [$this, 'historyBatch'],
                 'filesystem_history',
-                'List saved revisions for multiple files from the default memory or injected store.'
-                    . self::BATCH_INSTRUCTIONS,
+                'List saved file revisions.',
             ),
             new CallbackTool(
                 [$this, 'restoreBatch'],
                 'filesystem_restore',
-                'Restore saved revisions for multiple files when the resulting edit, create or delete is permitted.'
-                    . self::BATCH_INSTRUCTIONS . ' Successful mutations remain applied; inspect failed requests before retrying only those still needed.',
+                'Restore saved file revisions within edit/create/delete permissions.',
             ),
         ];
     }
@@ -130,7 +117,7 @@ final class AiFileSystemToolSet implements AiToolSet
     /**
      * List multiple directory pages.
      * @param string $fileSystemId Registered filesystem ID.
-     * @param \Phore\AiHarness\FileSystem\Dto\ListRequest[] $requests Non-empty ordered list of requests.
+     * @param \Phore\AiHarness\FileSystem\Dto\ListRequest[] $requests Batch known requests in order; non-empty, limits per entry.
      * @return array<string, mixed> Indexed results in input order.
      * @throws RecoverableToolException After all requests are attempted if any recoverable error occurs.
      * @example $tools->listBatch('backend', [['path' => 'docs'], ['path' => 'src']]);
@@ -150,7 +137,7 @@ final class AiFileSystemToolSet implements AiToolSet
     /**
      * Search several literal queries or paths.
      * @param string $fileSystemId Registered filesystem ID.
-     * @param \Phore\AiHarness\FileSystem\Dto\GrepRequest[] $requests Non-empty ordered list of requests.
+     * @param \Phore\AiHarness\FileSystem\Dto\GrepRequest[] $requests Batch known requests in order; non-empty, limits per entry.
      * @return array<string, mixed> Indexed results in input order.
      * @throws RecoverableToolException After all requests are attempted if any recoverable error occurs.
      * @example $tools->grepBatch('backend', [['query' => 'needle', 'path' => 'docs']]);
@@ -174,7 +161,7 @@ final class AiFileSystemToolSet implements AiToolSet
     /**
      * Read several independent file windows.
      * @param string $fileSystemId Registered filesystem ID.
-     * @param \Phore\AiHarness\FileSystem\Dto\ReadRequest[] $requests Non-empty ordered list of requests.
+     * @param \Phore\AiHarness\FileSystem\Dto\ReadRequest[] $requests Batch known requests in order; non-empty, limits per entry.
      * @return array<string, mixed> Indexed results in input order.
      * @throws RecoverableToolException After all requests are attempted if any recoverable error occurs.
      * @example $tools->readBatch('backend', [['path' => 'docs/index.md'], ['path' => 'docs/contact.md']]);
@@ -194,7 +181,7 @@ final class AiFileSystemToolSet implements AiToolSet
     /**
      * Apply edits to multiple files in order.
      * @param string $fileSystemId Registered filesystem ID.
-     * @param \Phore\AiHarness\FileSystem\Dto\EditRequest[] $requests Non-empty ordered list of requests.
+     * @param \Phore\AiHarness\FileSystem\Dto\EditRequest[] $requests Batch known requests in order; non-empty, limits per entry.
      * @return array<string, mixed> Indexed results in input order.
      * @throws RecoverableToolException After all requests are attempted if any recoverable error occurs.
      * @example $tools->editBatch('backend', [['path' => 'docs/a.md', 'edits' => [['search' => 'Old', 'replacement' => 'New']]]]);
@@ -215,7 +202,7 @@ final class AiFileSystemToolSet implements AiToolSet
     /**
      * List revision history for multiple files.
      * @param string $fileSystemId Registered filesystem ID.
-     * @param \Phore\AiHarness\FileSystem\Dto\HistoryRequest[] $requests Non-empty ordered list of requests.
+     * @param \Phore\AiHarness\FileSystem\Dto\HistoryRequest[] $requests Batch known requests in order; non-empty, limits per entry.
      * @return array<string, mixed> Indexed results in input order.
      * @throws RecoverableToolException After all requests are attempted if any recoverable error occurs.
      * @example $tools->historyBatch('backend', [['path' => 'docs/a.md'], ['path' => 'docs/b.md']]);
@@ -235,7 +222,7 @@ final class AiFileSystemToolSet implements AiToolSet
     /**
      * Restore multiple file revisions in order.
      * @param string $fileSystemId Registered filesystem ID.
-     * @param \Phore\AiHarness\FileSystem\Dto\RestoreRequest[] $requests Non-empty ordered list of requests.
+     * @param \Phore\AiHarness\FileSystem\Dto\RestoreRequest[] $requests Batch known requests in order; non-empty, limits per entry.
      * @return array<string, mixed> Indexed results in input order.
      * @throws RecoverableToolException After all requests are attempted if any recoverable error occurs.
      * @example $tools->restoreBatch('backend', [['path' => 'docs/a.md', 'revisionId' => 12]]);
@@ -367,7 +354,7 @@ final class AiFileSystemToolSet implements AiToolSet
      * before reporting the batch outcome; unexpected fatal errors still abort.
      *
      * @param string $fileSystemId Registered filesystem ID.
-     * @param \Phore\AiHarness\FileSystem\Dto\FileOperation[] $operations Non-empty ordered list of operations.
+     * @param \Phore\AiHarness\FileSystem\Dto\FileOperation[] $operations Batch known operations in order; non-empty.
      * @return array<string, mixed> Indexed outcomes in input order.
      * @throws RecoverableToolException After all operations have been attempted if any recoverable error occurred.
      * @example $tools->fileOperations('backend', [['operation' => 'delete_file', 'path' => 'docs/obsolete.md']]);

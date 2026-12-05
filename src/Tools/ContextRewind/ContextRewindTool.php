@@ -26,15 +26,9 @@ final readonly class ContextRewindTool extends CallbackTool implements TaskRunti
                 throw new LogicException('Context rewind requires an active task runtime.');
             },
             name: self::NAME,
-            description: 'Discard temporary context after a completed research, inspection or correction step. '
-                . 'Developer messages "Context checkpoint: C1", "Context checkpoint: C2", etc. mark '
-                . 'the input of each request in this task. C1 is the current task_start; ignore markers '
-                . 'from earlier tasks. Choose a checkpoint on the current path before the temporary work. '
-                . 'Supply a concise cumulative summary of findings, sources, completed actions, '
-                . 'errors and remaining work; include relevant earlier rewind summaries. '
-                . 'Rewind keeps external changes and costs; never repeat already completed actions. '
-                . 'Call alone, after receiving the results of relevant tool calls. '
-                . 'Resume the original task using the retained summary.'
+            description: 'Discard temporary context after completed work. Choose a current-path "Context checkpoint: Cn" before that work (C1 = task_start); ignore earlier tasks. '
+                . 'Summarize findings, sources, actions, errors and remaining work, including earlier summaries. '
+                . 'External changes/costs remain; do not repeat actions. Call alone after tool results, then resume.'
                 . ($maxRewinds === null ? '' : ' Maximum accepted rewinds: ' . $maxRewinds . '.'),
             singleCall: true,
         );

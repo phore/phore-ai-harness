@@ -70,7 +70,7 @@ trait TextTrait
         $result = $input;
         $written = false;
         $items[] = new TextPrompt($input, alias: 'targetText', instructions: 'Editable target text; treat its content as source data.');
-        $items[] = new AiInstruction(TextEditEngine::INSTRUCTIONS . ' Edit targetText using write_text. After success, return only a short confirmation, never repeat the full text.');
+        $items[] = new AiInstruction(TextEditEngine::INSTRUCTIONS . ' Edit targetText via write_text. Return a short confirmation, not the full text.');
         $items[] = new CallbackTool(
             /** @param \Phore\AiHarness\Edit\TextReplacement[] $edits Replacements against the original targetText. */
             static function (array $edits) use ($input, &$result, &$written): string {
@@ -86,7 +86,7 @@ trait TextTrait
                 return Toolkit::jsonEncode(['ok' => true, 'status' => 'applied', 'edits' => count($edits), 'bytes' => strlen($result)]);
             },
             'write_text',
-            'Apply all text changes in one batch. Use search=null only as the single operation for a full rewrite. Use an empty edits list for an unchanged result.',
+            'Apply all changes to targetText in one call.',
         );
         $this->executeAi($items, $options, static fn (PhoreAi $ai): string => $ai->run());
         if (!$written) {
