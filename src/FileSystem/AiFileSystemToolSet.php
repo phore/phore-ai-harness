@@ -51,23 +51,16 @@ final class AiFileSystemToolSet implements AiToolSet
                     . 'diffTruncated limits the displayed diff, not verification. Read only if additional source context is needed.',
             ),
             new CallbackTool(
-                [$this, 'createFile'],
-                'filesystem_create',
-                'Create one UTF-8 text file inside the configured root when policy permits it.',
+                [$this, 'fileOperations'],
+                'filesystem_operations',
+                'Batch basic file and directory mutations in one filesystem. '
+                    . 'Group known operations in one ordered list; each runs against the state left by earlier operations. '
+                    . 'Operations: create_file, delete_file, move_file, create_directory, delete_directory, move_directory. '
+                    . 'Use targetPath only for moves and content only for create_file; otherwise pass null. '
+                    . 'Existing policies apply: no overwrites, symlinks or recursive deletion; parents must exist. '
+                    . 'Recoverable errors are reported per operation, and remaining operations still run. '
+                    . 'Inspect failures before retrying only the operations still needed.',
             ),
-            new CallbackTool(
-                [$this, 'deleteFile'],
-                'filesystem_delete',
-                'Delete one UTF-8 text file inside the configured root when policy permits it.',
-            ),
-            new CallbackTool(
-                [$this, 'moveFile'],
-                'filesystem_move',
-                'Move or rename one file within the same root when both paths are movable. Never overwrite a target.',
-            ),
-            new CallbackTool([$this, 'createDirectory'], 'filesystem_create_directory', 'Create one directory inside the root. Parent must exist; policy applies.'),
-            new CallbackTool([$this, 'deleteDirectory'], 'filesystem_delete_directory', 'Delete an empty directory only. Never recursively delete contents.'),
-            new CallbackTool([$this, 'moveDirectory'], 'filesystem_move_directory', 'Rename or move a directory within the root. Every descendant must be permitted UTF-8 text or a directory; no symlinks or overwrites.'),
             new CallbackTool(
                 [$this, 'history'],
                 'filesystem_history',
@@ -233,6 +226,84 @@ final class AiFileSystemToolSet implements AiToolSet
             static fn (AiFileSystem $fileSystem): array => $fileSystem->edit($path, $edits),
             __FUNCTION__, $path,
         );
+    }
+
+    /**
+     * Execute ordered file and directory operations through the existing routed mutation methods.
+     *
+     * Each operation observes the state left by previous operations. Successful operations
+     * are not rolled back when another operation fails. Recoverable errors are collected
+     * before reporting the batch outcome; unexpected fatal errors still abort.
+     *
+     * @param string $fileSystemId Registered filesystem ID.
+     * @param \Phore\AiHarness\FileSystem\Dto\FileOperation[] $operations Non-empty ordered list of operations.
+     * @return array<string, mixed> Indexed outcomes in input order.
+     * @throws RecoverableToolException After all operations have been attempted if any recoverable error occurred.
+     * @example $tools->fileOperations('backend', [['operation' => 'delete_file', 'path' => 'docs/obsolete.md']]);
+     * @see AiFileSystem::move()
+     */
+    public function fileOperations(string $fileSystemId, array $operations): array
+    {
+        if (!array_is_list($operations) || $operations === []) {
+            throw new RecoverableToolException('operations must be a non-empty list.');
+        }
+
+        $results = [];
+        $hasFailures = false;
+        foreach ($operations as $index => $operation) {
+            $action = is_array($operation) ? ($operation['operation'] ?? null) : null;
+            $path = is_array($operation) ? ($operation['path'] ?? null) : null;
+            $targetPath = is_array($operation) ? ($operation['targetPath'] ?? null) : null;
+            $content = is_array($operation) ? ($operation['content'] ?? null) : null;
+            $entry = ['index' => $index, 'operation' => is_string($action) ? $action : null];
+
+            // Validierung und Ausführung bleiben pro Operation isoliert.
+            try {
+                if (!is_array($operation) || !is_string($action) || !is_string($path)
+                    || array_diff(array_keys($operation), ['operation', 'path', 'targetPath', 'content']) !== []
+                    || ($targetPath !== null && !is_string($targetPath))
+                    || ($content !== null && !is_string($content))
+                ) {
+                    throw new RecoverableToolException('Expected operation and path strings, with nullable targetPath and content strings.');
+                }
+                if (in_array($action, ['move_file', 'move_directory'], true) !== ($targetPath !== null)) {
+                    throw new RecoverableToolException('targetPath is required for moves and must be null for other operations.');
+                }
+                if (($action === 'create_file') !== ($content !== null)) {
+                    throw new RecoverableToolException('content is required for create_file and must be null for other operations.');
+                }
+
+                $result = match ($action) {
+                    'create_file' => $this->createFile($fileSystemId, $path, $content),
+                    'delete_file' => $this->deleteFile($fileSystemId, $path),
+                    'move_file' => $this->moveFile($fileSystemId, $path, $targetPath),
+                    'create_directory' => $this->createDirectory($fileSystemId, $path),
+                    'delete_directory' => $this->deleteDirectory($fileSystemId, $path),
+                    'move_directory' => $this->moveDirectory($fileSystemId, $path, $targetPath),
+                    default => throw new RecoverableToolException('Unknown filesystem operation: ' . $action),
+                };
+                $results[] = $entry + $result;
+            } catch (RecoverableToolException $error) {
+                $hasFailures = true;
+                $results[] = $entry + [
+                    'path' => is_string($path) ? $path : null,
+                    'targetPath' => is_string($targetPath) ? $targetPath : null,
+                    'status' => 'failed',
+                    'error' => $error->getMessage(),
+                ];
+            }
+        }
+
+        // Erst nach dem letzten Eintrag den aggregierten Fehler an das Modell melden.
+        if ($hasFailures) {
+            throw new RecoverableToolException(
+                'All operations were attempted in order. Successful operations are already applied. '
+                    . 'Check the current state of failed operations before retrying only those still needed.',
+                result: ['operations' => $results],
+            );
+        }
+
+        return ['ok' => true, 'operations' => $results];
     }
 
     /**

@@ -93,17 +93,46 @@ final class AiFileSystemTest extends TestCase
 
     public function testDirectoryOperationsTrackMovedFilesAndRespectMask(): void
     {
-        $fs = new AiFileSystem($this->root, policy: new FileSystemPolicy(
+        $fs = new AiFileSystem($this->root, id: 'batch', policy: new FileSystemPolicy(
             creatable: ['*'], deletable: ['*'], movable: ['*'],
         ), umask: 0000);
-        $fs->createDirectory('docs/new');
+        $tools = $fs->getContext()->getToolSet(AiFileSystemToolSet::class);
+        $created = $tools->fileOperations('batch', [
+            ['operation' => 'create_directory', 'path' => 'docs/new'],
+        ]);
+        self::assertTrue($created['ok']);
+        self::assertSame('created', $created['operations'][0]['status']);
         self::assertSame(0777, fileperms($this->root . '/docs/new') & 0777);
         file_put_contents($this->root . '/docs/new/page.md', 'Page');
-        $fs->moveDirectory('docs/new', 'docs/renamed');
-        self::assertSame('Page', file_get_contents($this->root . '/docs/renamed/page.md'));
+
+        try {
+            $tools->fileOperations('batch', [
+                ['operation' => 'move_directory', 'path' => 'docs/new', 'targetPath' => 'docs/renamed'],
+                ['operation' => 'delete_directory', 'path' => 'docs/renamed'],
+                ['operation' => 'move_file', 'path' => 'docs/renamed/page.md', 'targetPath' => 'docs/renamed/moved.md'],
+                ['operation' => 'create_file', 'path' => 'docs/renamed/empty.md', 'content' => ''],
+            ]);
+            self::fail('Expected a recoverable partial batch failure.');
+        } catch (RecoverableToolException $error) {
+            $results = $error->result['operations'];
+            self::assertSame([0, 1, 2, 3], array_column($results, 'index'));
+            self::assertSame(['moved', 'failed', 'moved', 'created'], array_column($results, 'status'));
+            self::assertSame('delete_directory', $results[1]['operation']);
+            self::assertSame('docs/renamed', $results[1]['path']);
+            self::assertStringContainsString('not empty', $results[1]['error']);
+        }
+        self::assertDirectoryDoesNotExist($this->root . '/docs/new');
+        self::assertSame('Page', file_get_contents($this->root . '/docs/renamed/moved.md'));
+        self::assertSame('', file_get_contents($this->root . '/docs/renamed/empty.md'));
         self::assertSame('docs/new/page.md', $fs->getChangeSet()[0]->oldPath);
-        $fs->delete('docs/renamed/page.md');
-        $fs->deleteDirectory('docs/renamed');
+
+        $deleted = $tools->fileOperations('batch', [
+            ['operation' => 'delete_file', 'path' => 'docs/renamed/moved.md'],
+            ['operation' => 'delete_file', 'path' => 'docs/renamed/empty.md'],
+            ['operation' => 'delete_directory', 'path' => 'docs/renamed'],
+        ]);
+        self::assertTrue($deleted['ok']);
+        self::assertSame(['deleted', 'deleted', 'deleted'], array_column($deleted['operations'], 'status'));
         self::assertDirectoryDoesNotExist($this->root . '/docs/renamed');
     }
 
@@ -256,10 +285,18 @@ final class AiFileSystemTest extends TestCase
         }
 
         self::assertArrayHasKey('filesystem_list_systems', $schemas);
-        self::assertArrayHasKey('filesystem_create', $schemas);
-        self::assertArrayHasKey('filesystem_delete', $schemas);
-        self::assertArrayHasKey('filesystem_move', $schemas);
-        self::assertArrayHasKey('targetPath', $schemas['filesystem_move']['properties']);
+        self::assertCount(8, $schemas);
+        self::assertArrayHasKey('filesystem_operations', $schemas);
+        foreach (['create', 'delete', 'move', 'create_directory', 'delete_directory', 'move_directory'] as $name) {
+            self::assertArrayNotHasKey('filesystem_' . $name, $schemas);
+        }
+        $batchSchema = $schemas['filesystem_operations']['properties'];
+        self::assertArrayHasKey('fileSystemId', $batchSchema);
+        self::assertSame('array', $batchSchema['operations']['type']);
+        $operationSchema = json_encode($batchSchema['operations'], JSON_THROW_ON_ERROR);
+        foreach (['operation', 'path', 'targetPath', 'content'] as $field) {
+            self::assertStringContainsString('"' . $field . '"', $operationSchema);
+        }
         self::assertArrayHasKey('fileSystemId', $schemas['filesystem_read']['properties']);
 
         $editSchema = json_encode($schemas['filesystem_edit'], JSON_THROW_ON_ERROR);

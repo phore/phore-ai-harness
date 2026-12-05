@@ -176,8 +176,8 @@ No ripgrep, fd or new runtime dependency is required.
 
 ## Tools and edits
 
-The shared `AiFileSystemToolSet` provides list, grep, read, edit, create,
-delete, move, history and restore operations. Editing is file-type agnostic. Every
+The shared `AiFileSystemToolSet` provides list, grep, read, edit, history,
+restore and batched basic file operations. Editing is file-type agnostic. Every
 non-null `search` must be an exact unique match in the original content.
 `search=null` means a full rewrite and must be the only edit in that call.
 
@@ -213,10 +213,53 @@ operations after the file and revision have been recorded. Unchanged or
 rolled-back operations do not emit events. An observer exception does not
 roll back the persisted file; handle notification failures separately.
 
+## Batch basic file operations
+
+`filesystem_operations` replaces the six individual create, delete and move
+tools for files and directories. Group known mutations in one ordered
+`operations` array for one `fileSystemId`. Each entry observes changes from
+previous entries, including directories created earlier in the batch.
+
+```json
+{
+    "fileSystemId": "backend",
+    "operations": [
+        {
+            "operation": "create_directory",
+            "path": "docs/generated",
+            "targetPath": null,
+            "content": null
+        },
+        {
+            "operation": "move_file",
+            "path": "docs/drafts/contact.md",
+            "targetPath": "docs/generated/contact.md",
+            "content": null
+        }
+    ]
+}
+```
+
+Allowed operations: `create_file`, `delete_file`, `move_file`,
+`create_directory`, `delete_directory` and `move_directory`.
+For strict tool calls, send `targetPath` and `content` as null unless required
+by the operation. Only moves require a destination; only file creation
+requires content. PHP callers can omit unused fields.
+
+Results contain one outcome per operation in input order with a zero-based
+`index`, the operation, path and status. A recoverable failure adds an error
+message and does not skip later operations. After processing the entire list,
+a batch with failures returns recoverable tool feedback with every outcome.
+Successful operations remain applied; inspect failed operations before
+retrying only those still needed, since an observer may fail after persistence.
+Unexpected fatal errors still abort the run. The batch is not a transaction.
+
+The existing direct PHP methods and all policies, hooks, revisions and
+change tracking remain unchanged.
+
 ## Directories
 
-`filesystem_create_directory`, `filesystem_delete_directory` and
-`filesystem_move_directory` expose `createDirectory()`, `deleteDirectory()` and
+The directory entries call `createDirectory()`, `deleteDirectory()` and
 `moveDirectory()`. Parents must already exist. Creation uses `0777` masked by the
 process umask, or the explicitly configured constructor `umask`. The process
 umask is never changed. Deletion accepts empty directories only.
