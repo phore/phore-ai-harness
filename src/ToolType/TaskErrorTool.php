@@ -41,7 +41,7 @@ final readonly class TaskErrorTool extends CallbackTool
         parent::__construct(
             $callback,
             name: $name,
-            description: 'Call this function instead of guessing when the job is not fulfillable because prompts are ambiguous or contradictory, required data is missing, or required tools/capabilities are not available. The function raises a TaskErrorException with quoted conflicting statements, missing data/tools/information, and where clarification or access must be requested.',
+            description: 'Call when the job is not fulfillable: prompts are ambiguous or contradictory, required data is missing, or required tools/capabilities are not available. Do not guess.',
             singleCall: true,
         );
     }

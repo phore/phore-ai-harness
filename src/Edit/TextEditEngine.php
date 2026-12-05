@@ -9,7 +9,7 @@ use InvalidArgumentException;
 /** Exact, byte-preserving replacements shared by text and file operations. */
 final class TextEditEngine
 {
-    public const INSTRUCTIONS = 'Use edit for precise changes (search must match exactly). When changing multiple separate locations in one target, use one write_text call with multiple edits instead of multiple calls. Each non-null search is matched against the original target, not after earlier edits are applied. Do not emit overlapping or nested edits. Merge nearby changes into one edit. Keep search as small as possible while still being unique in the target. Do not pad with large unchanged regions. All bytes outside the explicitly replaced regions must remain exactly identical to the original target, byte for byte. Use search=null only for complete rewrites and as the sole edit. When rewriting existing text, preserve all content not intended to change, byte for byte. An empty edits list means no change.';
+    public const INSTRUCTIONS = 'Batch all edits per target. Match each non-null search exactly once against the original snapshot; use small, unique, non-overlapping spans and merge nearby changes. Preserve unedited bytes, including in rewrites. Use search=null only as the sole full rewrite. Empty edits mean no change.';
 
     /**
      * Apply pairs to one immutable input snapshot, returning the assembled text.

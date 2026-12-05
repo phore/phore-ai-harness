@@ -44,9 +44,9 @@ trait FileTrait
         $editor = new FileBatchEditor($input);
         $items = [...Toolkit::normalizePromptItems($prompts), ...$editor->prompts()];
         $items[] = new AiInstruction(
-            TextEditEngine::INSTRUCTIONS . ' Edit only the supplied target files. Save changes in one write_files batch using their targetFileN aliases. For a missing file use a single search=null edit. If some files fail, retry only the failed retryable files; successful files are final for this invocation. After success return only a concise summary, not the complete files.',
+            TextEditEngine::INSTRUCTIONS . ' Edit supplied files in one write_files batch using targetFileN aliases; use search=null for missing files. Each successful target is final. Return a concise summary, not file contents.',
         );
-        $items[] = new CallbackTool([$editor, 'write'], 'write_files', 'Apply edits to supplied target files. Each entry contains filename (targetFileN alias) and edits (search/replacement pairs). Each file is validated independently; successful files remain applied.');
+        $items[] = new CallbackTool([$editor, 'write'], 'write_files', 'Apply edits to supplied target files.');
 
         // Teilerfolge auch bei Erreichen eines optionalen Rundenlimits offenlegen.
         try {
