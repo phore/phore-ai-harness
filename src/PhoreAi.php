@@ -729,7 +729,7 @@ final class PhoreAi
                 $names = array_column($calls, 'name');
                 $error = $completion->rejectBatch($names);
                 if ($context !== null) {
-                    $context->error($error, ['tools' => $names], deduplicate: false);
+                    $context->error($error, ['tools' => $names, 'call_ids' => array_column($calls, 'call_id')], deduplicate: false);
                     $context->retryPending = true;
                 }
                 $output = $this->recoverableToolOutput($error);
@@ -766,6 +766,10 @@ final class PhoreAi
                     : $this->invokeLoggedCallback($callbackTools[$item['name']], $item['arguments'], $item['call_id'], $context);
                 if ($completion !== null && !$completion->recordToolOutcome($item['name'], $item['arguments'], $output)) {
                     $failedCall = $item;
+                    $context?->emit('tool_result_error', [
+                        'tool' => $item['name'],
+                        'call_id' => $item['call_id'],
+                    ], 'Callback returned a reported failure.', 'warning');
                 }
             }
             $toolOutputs[] = [
