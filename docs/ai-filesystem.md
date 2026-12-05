@@ -75,12 +75,14 @@ limits each source file (default 1 MiB); it is independent of the output budget.
 ## Bounded discovery and reading
 
 Search, read and directory-list results have independent count and byte limits.
-The byte budget includes the complete JSON result, paths, escaping and
-continuation metadata. Model arguments cannot increase the host policy limits.
+The byte budget includes each request's JSON result, paths, escaping and
+continuation metadata. Model arguments cannot increase the host policy limits
+per request. A batch contains all requested results; its total output can grow
+with the number of entries.
 
 | Setting | Default | Applies to |
 | --- | ---: | --- |
-| `FileSystemPolicy::maxOutputBytes` | 51,200 bytes (50 KiB) | Complete `list`, `grep`, `read` and `edit` results |
+| `FileSystemPolicy::maxOutputBytes` | 51,200 bytes (50 KiB) | Each `list`, `grep`, `read` and `edit` result before batch metadata |
 | `FileSystemPolicy::maxSearchLineBytes` | 500 bytes | Each displayed match/context line |
 | `grep` `before` / `after` | 0 / 0 | Optional context, each capped at 20 lines |
 | `grep` `limit` / `maxSearchResults` | 20 / 100 | Matching lines per page |
@@ -160,8 +162,9 @@ their content strings. `truncatedBy` distinguishes `bytes` from `lines`.
 file, not a retained snapshot: compare hashes and restart a read after a change.
 The same live-file limitation applies to listing and matching-line offsets.
 
-The strict model tool schemas require explicit `glob` and `startByte` values;
-use `""` and `0` for their defaults. PHP callers may omit these trailing arguments.
+The strict model tool schemas require explicit `glob` and `startByte` values
+in each request; use `""` and `0` for their defaults. PHP callers may omit
+these trailing arguments.
 
 ### Reference approach
 
@@ -174,10 +177,51 @@ continuation without a shell. Explicit overlapping context windows remain
 separate per match; the zero-context default avoids that duplication.
 No ripgrep, fd or new runtime dependency is required.
 
+## Tool batches
+
+All path-based model tools accept one `fileSystemId` and an ordered array.
+`filesystem_list_systems` already returns all registered filesystems and
+needs no batch parameter. Group requests whose inputs are known in advance.
+
+| Tool | Fields of each `requests` entry (defaults) |
+| --- | --- |
+| `filesystem_list` | `path` (""), `recursive` (false), `offset` (0), `limit` (50) |
+| `filesystem_grep` | `query`, `path` (""), `before` (0), `after` (0), `offset` (0), `limit` (20), `glob` ("") |
+| `filesystem_read` | `path`, `startLine` (1), `lineCount` (200), `startByte` (0) |
+| `filesystem_edit` | `path`, `edits` (array of search/replacement pairs) |
+| `filesystem_history` | `path`, `limit` (20) |
+| `filesystem_restore` | `path`, `revisionId` |
+
+Strict model tool schemas require every listed field. The batch array must
+be non-empty. For example, one `filesystem_read` call can read two files:
+
+```json
+{
+    "fileSystemId": "backend",
+    "requests": [
+        {"path": "docs/index.md", "startLine": 1, "lineCount": 80, "startByte": 0},
+        {"path": "docs/contact.md", "startLine": 1, "lineCount": 80, "startByte": 0}
+    ]
+}
+```
+
+The response contains `ok` and an ordered `requests` array. Each entry
+contains its zero-based `index`, `path`, `status` and the original result
+fields (including pagination, diff and revision metadata where applicable).
+An entry with a recoverable error has `status: "failed"` and `error`.
+Later entries still run. If any entry failed, recoverable tool feedback
+returns every outcome under `result.requests`. Fatal errors still abort.
+Successful mutations remain applied, and later requests observe their effects.
+Check failed entries before retrying; do not resend successful mutations.
+
+`filesystem_operations` uses the analogous `operations` array described
+below. The direct PHP methods on `AiFileSystem` and the single-request
+methods on `AiFileSystemToolSet` retain their signatures and return values.
+
 ## Tools and edits
 
-The shared `AiFileSystemToolSet` provides list, grep, read, edit, create,
-delete, move, history and restore operations. Editing is file-type agnostic. Every
+The shared `AiFileSystemToolSet` provides list, grep, read, edit, history,
+restore and batched basic file operations. Editing is file-type agnostic. Every
 non-null `search` must be an exact unique match in the original content.
 `search=null` means a full rewrite and must be the only edit in that call.
 
@@ -213,10 +257,53 @@ operations after the file and revision have been recorded. Unchanged or
 rolled-back operations do not emit events. An observer exception does not
 roll back the persisted file; handle notification failures separately.
 
+## Batch basic file operations
+
+`filesystem_operations` replaces the six individual create, delete and move
+tools for files and directories. Group known mutations in one ordered
+`operations` array for one `fileSystemId`. Each entry observes changes from
+previous entries, including directories created earlier in the batch.
+
+```json
+{
+    "fileSystemId": "backend",
+    "operations": [
+        {
+            "operation": "create_directory",
+            "path": "docs/generated",
+            "targetPath": null,
+            "content": null
+        },
+        {
+            "operation": "move_file",
+            "path": "docs/drafts/contact.md",
+            "targetPath": "docs/generated/contact.md",
+            "content": null
+        }
+    ]
+}
+```
+
+Allowed operations: `create_file`, `delete_file`, `move_file`,
+`create_directory`, `delete_directory` and `move_directory`.
+For strict tool calls, send `targetPath` and `content` as null unless required
+by the operation. Only moves require a destination; only file creation
+requires content. PHP callers can omit unused fields.
+
+Results contain one outcome per operation in input order with a zero-based
+`index`, the operation, path and status. A recoverable failure adds an error
+message and does not skip later operations. After processing the entire list,
+a batch with failures returns recoverable tool feedback with every outcome.
+Successful operations remain applied; inspect failed operations before
+retrying only those still needed, since an observer may fail after persistence.
+Unexpected fatal errors still abort the run. The batch is not a transaction.
+
+The existing direct PHP methods and all policies, hooks, revisions and
+change tracking remain unchanged.
+
 ## Directories
 
-`filesystem_create_directory`, `filesystem_delete_directory` and
-`filesystem_move_directory` expose `createDirectory()`, `deleteDirectory()` and
+The directory entries call `createDirectory()`, `deleteDirectory()` and
 `moveDirectory()`. Parents must already exist. Creation uses `0777` masked by the
 process umask, or the explicitly configured constructor `umask`. The process
 umask is never changed. Deletion accepts empty directories only.
