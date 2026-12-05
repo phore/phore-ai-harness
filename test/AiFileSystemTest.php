@@ -297,7 +297,13 @@ final class AiFileSystemTest extends TestCase
         foreach (['operation', 'path', 'targetPath', 'content'] as $field) {
             self::assertStringContainsString('"' . $field . '"', $operationSchema);
         }
-        self::assertArrayHasKey('fileSystemId', $schemas['filesystem_read']['properties']);
+        foreach (['list', 'grep', 'read', 'edit', 'history', 'restore'] as $name) {
+            $parameters = $schemas['filesystem_' . $name];
+            self::assertSame(['fileSystemId', 'requests'], array_keys($parameters['properties']));
+            self::assertSame('array', $parameters['properties']['requests']['type']);
+            self::assertContains('requests', $parameters['required']);
+            self::assertStringContainsString('"path"', json_encode($parameters['properties']['requests'], JSON_THROW_ON_ERROR));
+        }
 
         $editSchema = json_encode($schemas['filesystem_edit'], JSON_THROW_ON_ERROR);
         self::assertStringContainsString('"search"', $editSchema);
@@ -327,6 +333,40 @@ final class AiFileSystemTest extends TestCase
         self::assertCount(2, $matches['matches']);
         self::assertStringNotContainsString('vendor', json_encode($matches, JSON_THROW_ON_ERROR));
         self::assertSame('needle alpha', $fileSystem->read('docs/a.md', 2, 1)['content']);
+
+        $tools = $context->getToolSet(AiFileSystemToolSet::class);
+        $listed = $tools->listBatch('project', [
+            ['path' => 'docs', 'limit' => 1],
+            ['path' => 'docs', 'offset' => 1, 'limit' => 1],
+        ]);
+        self::assertTrue($listed['ok']);
+        self::assertSame(1, $listed['requests'][0]['nextOffset']);
+        self::assertCount(1, $listed['requests'][1]['items']);
+
+        $searched = $tools->grepBatch('project', [
+            ['query' => 'needle', 'glob' => '*.md'],
+            ['query' => 'needle', 'glob' => '*.txt'],
+        ]);
+        self::assertCount(1, $searched['requests'][0]['matches']);
+        self::assertCount(1, $searched['requests'][1]['matches']);
+
+        try {
+            $tools->readBatch('project', [
+                ['path' => 'docs/a.md', 'startLine' => 2, 'lineCount' => 1],
+                ['path' => '../outside.txt'],
+                ['path' => 'docs/a.md', 'startLine' => '2'],
+                ['path' => 'docs/b.txt', 'startLine' => 2, 'lineCount' => 1],
+            ]);
+            self::fail('Expected recoverable read failures.');
+        } catch (RecoverableToolException $error) {
+            $results = $error->result['requests'];
+            self::assertSame([0, 1, 2, 3], array_column($results, 'index'));
+            self::assertSame(['ok', 'failed', 'failed', 'ok'], array_column($results, 'status'));
+            self::assertSame('needle alpha', $results[0]['content']);
+            self::assertSame('../outside.txt', $results[1]['path']);
+            self::assertStringContainsString('startLine', $results[2]['error']);
+            self::assertSame('needle beta', $results[3]['content']);
+        }
 
         $this->expectException(\InvalidArgumentException::class);
         $fileSystem->read('../outside.txt');
@@ -436,6 +476,47 @@ final class AiFileSystemTest extends TestCase
         self::assertLessThanOrEqual(1024, strlen(Toolkit::jsonEncode($result)));
         self::assertSame($rewritten, file_get_contents($this->root . '/docs/generated.txt'));
         self::assertCount(6, $events);
+
+        try {
+            $toolSet->editBatch('lifecycle', [
+                ['path' => 'docs/a.md', 'edits' => [['search' => 'Title', 'replacement' => 'Updated']]],
+                ['path' => 'docs/b.txt', 'edits' => [['search' => 'missing text', 'replacement' => 'wrong']]],
+                ['path' => 'docs/b.txt', 'edits' => [['search' => 'needle beta', 'replacement' => 'needle changed']]],
+            ]);
+            self::fail('Expected a recoverable edit failure.');
+        } catch (RecoverableToolException $error) {
+            $results = $error->result['requests'];
+            self::assertSame(['applied', 'failed', 'applied'], array_column($results, 'status'));
+            self::assertTrue($results[0]['verified']);
+            self::assertTrue($results[2]['verified']);
+            self::assertStringContainsString('not found', $results[1]['error']);
+        }
+        self::assertStringContainsString('Updated', file_get_contents($this->root . '/docs/a.md'));
+        self::assertStringContainsString('needle changed', file_get_contents($this->root . '/docs/b.txt'));
+
+        $history = $toolSet->historyBatch('lifecycle', [
+            ['path' => 'docs/a.md'],
+            ['path' => 'docs/b.txt'],
+        ]);
+        self::assertTrue($history['ok']);
+        $firstRevision = $history['requests'][0]['revisions'][1]['id'];
+        $secondRevision = $history['requests'][1]['revisions'][1]['id'];
+
+        try {
+            $toolSet->restoreBatch('lifecycle', [
+                ['path' => 'docs/a.md', 'revisionId' => $firstRevision],
+                ['path' => 'docs/b.txt', 'revisionId' => -1],
+                ['path' => 'docs/b.txt', 'revisionId' => $secondRevision],
+            ]);
+            self::fail('Expected a recoverable restore failure.');
+        } catch (RecoverableToolException $error) {
+            $results = $error->result['requests'];
+            self::assertSame(['ok', 'failed', 'ok'], array_column($results, 'status'));
+            self::assertSame($firstRevision, $results[0]['restoredRevisionId']);
+            self::assertSame($secondRevision, $results[2]['restoredRevisionId']);
+        }
+        self::assertSame("# Title\nneedle alpha\nlast\n", file_get_contents($this->root . '/docs/a.md'));
+        self::assertSame("beta\nneedle beta\n", file_get_contents($this->root . '/docs/b.txt'));
     }
 
     public function testChangeSetTracksNetChangesAndReset(): void
@@ -894,9 +975,9 @@ final class AiFileSystemTest extends TestCase
             $schemas[$tool->name()] = $tool->toArray()['parameters'];
         }
 
-        self::assertSame('string', $schemas['filesystem_grep']['properties']['glob']['type']);
-        self::assertContains('glob', $schemas['filesystem_grep']['required']);
-        self::assertSame('integer', $schemas['filesystem_read']['properties']['startByte']['type']);
-        self::assertContains('startByte', $schemas['filesystem_read']['required']);
+        $grepSchema = json_encode($schemas['filesystem_grep']['properties']['requests'], JSON_THROW_ON_ERROR);
+        self::assertStringContainsString('"glob"', $grepSchema);
+        $readSchema = json_encode($schemas['filesystem_read']['properties']['requests'], JSON_THROW_ON_ERROR);
+        self::assertStringContainsString('"startByte"', $readSchema);
     }
 }

@@ -13,6 +13,8 @@ use RuntimeException;
 
 final class AiFileSystemToolSet implements AiToolSet
 {
+    private const BATCH_INSTRUCTIONS = ' Group known requests in one ordered requests array. Each entry is processed in order with its own limits. Recoverable errors are returned per entry; later entries still run.';
+
     /** @var array<string, AiFileSystem> */
     private array $fileSystems = [];
 
@@ -28,27 +30,28 @@ final class AiFileSystemToolSet implements AiToolSet
                 'List AI filesystems with IDs, descriptions, root status and explicit files.',
             ),
             new CallbackTool(
-                [$this, 'listFiles'],
+                [$this, 'listBatch'],
                 'filesystem_list',
-                'List files or directories in one AI filesystem with bounded pagination. To list the filesystem root, omit path or pass an empty string. Do not use "." as the path.',
+                'List files or directories for multiple requests in one AI filesystem with bounded pagination. Use path="" for the root, never ".". Follow nextOffset for each request.'
+                    . self::BATCH_INSTRUCTIONS,
             ),
             new CallbackTool(
-                [$this, 'grep'],
+                [$this, 'grepBatch'],
                 'filesystem_grep',
-                'Search literal text with bounded, match-centered UTF-8 excerpts. Use before=0 and after=0 unless context is needed; glob="" means all allowed files, "*.md" narrows to Markdown. Limits apply to matching lines, displayed line bytes and total JSON bytes. Follow nextOffset; inspect excerptTruncated and scanComplete.',
+                'Search literal text for multiple requests with bounded, match-centered UTF-8 excerpts. Use before=0 and after=0 unless context is needed; glob="" means all allowed files. Follow nextOffset; inspect excerptTruncated and scanComplete per request.'
+                    . self::BATCH_INSTRUCTIONS,
             ),
             new CallbackTool(
-                [$this, 'readFile'],
+                [$this, 'readBatch'],
                 'filesystem_read',
-                'Read a UTF-8 line window within the host output-byte budget. Start with startByte=0; follow nextStartLine and nextStartByte when hasMore is true. startByte is a zero-based byte position inside startLine, never an original-file offset. Only content is file text; check contentHash when continuing.',
+                'Read UTF-8 line windows from multiple files or locations. For each request, start with startByte=0 and follow nextStartLine and nextStartByte when hasMore is true. startByte is a zero-based byte position inside startLine, never an original-file offset. Only content is file text; check contentHash when continuing.'
+                    . self::BATCH_INSTRUCTIONS,
             ),
             new CallbackTool(
-                [$this, 'editFile'],
+                [$this, 'editBatch'],
                 'filesystem_edit',
-                'Apply exact replacements or one full rewrite to an editable UTF-8 text file. '
-                    . 'Successful edits are verified automatically against the saved bytes. '
-                    . 'Use the returned bounded diff and verified flag; do not reread solely to confirm a successful edit. '
-                    . 'diffTruncated limits the displayed diff, not verification. Read only if additional source context is needed.',
+                'Apply exact replacements or one full rewrite per editable UTF-8 file. Group all edits for each file in one request. Each entry uses the file state at that entry. Successful edits are verified automatically against saved bytes. Use the bounded diff and verified flag; do not reread solely to confirm a successful edit. diffTruncated limits the displayed diff, not verification.'
+                    . self::BATCH_INSTRUCTIONS . ' Successful mutations remain applied; inspect failed requests before retrying only those still needed.',
             ),
             new CallbackTool(
                 [$this, 'fileOperations'],
@@ -62,14 +65,16 @@ final class AiFileSystemToolSet implements AiToolSet
                     . 'Inspect failures before retrying only the operations still needed.',
             ),
             new CallbackTool(
-                [$this, 'history'],
+                [$this, 'historyBatch'],
                 'filesystem_history',
-                'List saved revisions for one file from the default memory or injected store.',
+                'List saved revisions for multiple files from the default memory or injected store.'
+                    . self::BATCH_INSTRUCTIONS,
             ),
             new CallbackTool(
-                [$this, 'restore'],
+                [$this, 'restoreBatch'],
                 'filesystem_restore',
-                'Restore a saved revision when the resulting edit, create or delete is permitted.',
+                'Restore saved revisions for multiple files when the resulting edit, create or delete is permitted.'
+                    . self::BATCH_INSTRUCTIONS . ' Successful mutations remain applied; inspect failed requests before retrying only those still needed.',
             ),
         ];
     }
@@ -119,6 +124,132 @@ final class AiFileSystemToolSet implements AiToolSet
         return array_map(
             static fn (AiFileSystem $fileSystem): array => $fileSystem->describe(),
             array_values($this->fileSystems),
+        );
+    }
+
+    /**
+     * List multiple directory pages.
+     * @param string $fileSystemId Registered filesystem ID.
+     * @param \Phore\AiHarness\FileSystem\Dto\ListRequest[] $requests Non-empty ordered list of requests.
+     * @return array<string, mixed> Indexed results in input order.
+     * @throws RecoverableToolException After all requests are attempted if any recoverable error occurs.
+     * @example $tools->listBatch('backend', [['path' => 'docs'], ['path' => 'src']]);
+     * @see listFiles()
+     */
+    public function listBatch(string $fileSystemId, array $requests): array
+    {
+        return $this->executeBatch(
+            $requests,
+            function (array $request) use ($fileSystemId): array {
+                $arguments = $this->normalizeBatchRequest($request, [], ['path' => '', 'recursive' => false, 'offset' => 0, 'limit' => 50]);
+                return $this->listFiles($fileSystemId, ...$arguments);
+            },
+        );
+    }
+
+    /**
+     * Search several literal queries or paths.
+     * @param string $fileSystemId Registered filesystem ID.
+     * @param \Phore\AiHarness\FileSystem\Dto\GrepRequest[] $requests Non-empty ordered list of requests.
+     * @return array<string, mixed> Indexed results in input order.
+     * @throws RecoverableToolException After all requests are attempted if any recoverable error occurs.
+     * @example $tools->grepBatch('backend', [['query' => 'needle', 'path' => 'docs']]);
+     * @see grep()
+     */
+    public function grepBatch(string $fileSystemId, array $requests): array
+    {
+        return $this->executeBatch(
+            $requests,
+            function (array $request) use ($fileSystemId): array {
+                $arguments = $this->normalizeBatchRequest(
+                    $request,
+                    ['query' => 'string'],
+                    ['path' => '', 'before' => 0, 'after' => 0, 'offset' => 0, 'limit' => 20, 'glob' => ''],
+                );
+                return $this->grep($fileSystemId, ...$arguments);
+            },
+        );
+    }
+
+    /**
+     * Read several independent file windows.
+     * @param string $fileSystemId Registered filesystem ID.
+     * @param \Phore\AiHarness\FileSystem\Dto\ReadRequest[] $requests Non-empty ordered list of requests.
+     * @return array<string, mixed> Indexed results in input order.
+     * @throws RecoverableToolException After all requests are attempted if any recoverable error occurs.
+     * @example $tools->readBatch('backend', [['path' => 'docs/index.md'], ['path' => 'docs/contact.md']]);
+     * @see readFile()
+     */
+    public function readBatch(string $fileSystemId, array $requests): array
+    {
+        return $this->executeBatch(
+            $requests,
+            function (array $request) use ($fileSystemId): array {
+                $arguments = $this->normalizeBatchRequest($request, ['path' => 'string'], ['startLine' => 1, 'lineCount' => 200, 'startByte' => 0]);
+                return $this->readFile($fileSystemId, ...$arguments);
+            },
+        );
+    }
+
+    /**
+     * Apply edits to multiple files in order.
+     * @param string $fileSystemId Registered filesystem ID.
+     * @param \Phore\AiHarness\FileSystem\Dto\EditRequest[] $requests Non-empty ordered list of requests.
+     * @return array<string, mixed> Indexed results in input order.
+     * @throws RecoverableToolException After all requests are attempted if any recoverable error occurs.
+     * @example $tools->editBatch('backend', [['path' => 'docs/a.md', 'edits' => [['search' => 'Old', 'replacement' => 'New']]]]);
+     * @see editFile()
+     */
+    public function editBatch(string $fileSystemId, array $requests): array
+    {
+        return $this->executeBatch(
+            $requests,
+            function (array $request) use ($fileSystemId): array {
+                $arguments = $this->normalizeBatchRequest($request, ['path' => 'string', 'edits' => 'array']);
+                return $this->editFile($fileSystemId, ...$arguments);
+            },
+            mutates: true,
+        );
+    }
+
+    /**
+     * List revision history for multiple files.
+     * @param string $fileSystemId Registered filesystem ID.
+     * @param \Phore\AiHarness\FileSystem\Dto\HistoryRequest[] $requests Non-empty ordered list of requests.
+     * @return array<string, mixed> Indexed results in input order.
+     * @throws RecoverableToolException After all requests are attempted if any recoverable error occurs.
+     * @example $tools->historyBatch('backend', [['path' => 'docs/a.md'], ['path' => 'docs/b.md']]);
+     * @see history()
+     */
+    public function historyBatch(string $fileSystemId, array $requests): array
+    {
+        return $this->executeBatch(
+            $requests,
+            function (array $request) use ($fileSystemId): array {
+                $arguments = $this->normalizeBatchRequest($request, ['path' => 'string'], ['limit' => 20]);
+                return $this->history($fileSystemId, ...$arguments);
+            },
+        );
+    }
+
+    /**
+     * Restore multiple file revisions in order.
+     * @param string $fileSystemId Registered filesystem ID.
+     * @param \Phore\AiHarness\FileSystem\Dto\RestoreRequest[] $requests Non-empty ordered list of requests.
+     * @return array<string, mixed> Indexed results in input order.
+     * @throws RecoverableToolException After all requests are attempted if any recoverable error occurs.
+     * @example $tools->restoreBatch('backend', [['path' => 'docs/a.md', 'revisionId' => 12]]);
+     * @see restore()
+     */
+    public function restoreBatch(string $fileSystemId, array $requests): array
+    {
+        return $this->executeBatch(
+            $requests,
+            function (array $request) use ($fileSystemId): array {
+                $arguments = $this->normalizeBatchRequest($request, ['path' => 'string', 'revisionId' => 'integer']);
+                return $this->restore($fileSystemId, ...$arguments);
+            },
+            mutates: true,
         );
     }
 
@@ -244,22 +375,15 @@ final class AiFileSystemToolSet implements AiToolSet
      */
     public function fileOperations(string $fileSystemId, array $operations): array
     {
-        if (!array_is_list($operations) || $operations === []) {
-            throw new RecoverableToolException('operations must be a non-empty list.');
-        }
+        return $this->executeBatch(
+            $operations,
+            function (array $operation) use ($fileSystemId): array {
+                $action = $operation['operation'] ?? null;
+                $path = $operation['path'] ?? null;
+                $targetPath = $operation['targetPath'] ?? null;
+                $content = $operation['content'] ?? null;
 
-        $results = [];
-        $hasFailures = false;
-        foreach ($operations as $index => $operation) {
-            $action = is_array($operation) ? ($operation['operation'] ?? null) : null;
-            $path = is_array($operation) ? ($operation['path'] ?? null) : null;
-            $targetPath = is_array($operation) ? ($operation['targetPath'] ?? null) : null;
-            $content = is_array($operation) ? ($operation['content'] ?? null) : null;
-            $entry = ['index' => $index, 'operation' => is_string($action) ? $action : null];
-
-            // Validierung und Ausführung bleiben pro Operation isoliert.
-            try {
-                if (!is_array($operation) || !is_string($action) || !is_string($path)
+                if (!is_string($action) || !is_string($path)
                     || array_diff(array_keys($operation), ['operation', 'path', 'targetPath', 'content']) !== []
                     || ($targetPath !== null && !is_string($targetPath))
                     || ($content !== null && !is_string($content))
@@ -273,7 +397,7 @@ final class AiFileSystemToolSet implements AiToolSet
                     throw new RecoverableToolException('content is required for create_file and must be null for other operations.');
                 }
 
-                $result = match ($action) {
+                return match ($action) {
                     'create_file' => $this->createFile($fileSystemId, $path, $content),
                     'delete_file' => $this->deleteFile($fileSystemId, $path),
                     'move_file' => $this->moveFile($fileSystemId, $path, $targetPath),
@@ -282,28 +406,10 @@ final class AiFileSystemToolSet implements AiToolSet
                     'move_directory' => $this->moveDirectory($fileSystemId, $path, $targetPath),
                     default => throw new RecoverableToolException('Unknown filesystem operation: ' . $action),
                 };
-                $results[] = $entry + $result;
-            } catch (RecoverableToolException $error) {
-                $hasFailures = true;
-                $results[] = $entry + [
-                    'path' => is_string($path) ? $path : null,
-                    'targetPath' => is_string($targetPath) ? $targetPath : null,
-                    'status' => 'failed',
-                    'error' => $error->getMessage(),
-                ];
-            }
-        }
-
-        // Erst nach dem letzten Eintrag den aggregierten Fehler an das Modell melden.
-        if ($hasFailures) {
-            throw new RecoverableToolException(
-                'All operations were attempted in order. Successful operations are already applied. '
-                    . 'Check the current state of failed operations before retrying only those still needed.',
-                result: ['operations' => $results],
-            );
-        }
-
-        return ['ok' => true, 'operations' => $results];
+            },
+            key: 'operations',
+            mutates: true,
+        );
     }
 
     /**
@@ -390,6 +496,87 @@ final class AiFileSystemToolSet implements AiToolSet
             static fn (AiFileSystem $fileSystem): array => $fileSystem->restore($path, $revisionId),
              __FUNCTION__, $path,
         );
+    }
+
+    /**
+     * Validate decoded callback arguments without coercion; omitted PHP arguments
+     * retain the existing single-request defaults.
+     *
+     * @param array<string, mixed> $required Field names and gettype() type names.
+     * @param array<string, mixed> $defaults Optional fields with their default values.
+     */
+    private function normalizeBatchRequest(array $request, array $required, array $defaults = []): array
+    {
+        $types = $required + array_map('gettype', $defaults);
+        $unknown = array_diff_key($request, $types);
+        if ($unknown !== []) {
+            throw new RecoverableToolException('Unexpected request fields: ' . implode(', ', array_keys($unknown)));
+        }
+
+        $request += $defaults;
+        foreach ($types as $field => $type) {
+            if (!array_key_exists($field, $request) || gettype($request[$field]) !== $type) {
+                throw new RecoverableToolException('Request field ' . $field . ' must be of type ' . $type . '.');
+            }
+        }
+
+        return $request;
+    }
+
+    /**
+     * Process ordered requests through the same recovery boundary as single calls.
+     * Each result keeps the original response fields and continuation metadata.
+     */
+    private function executeBatch(
+        array $requests,
+        callable $execute,
+        string $key = 'requests',
+        bool $mutates = false,
+    ): array {
+        if (!array_is_list($requests) || $requests === []) {
+            throw new RecoverableToolException($key . ' must be a non-empty list.');
+        }
+
+        $results = [];
+        $hasFailures = false;
+        foreach ($requests as $index => $request) {
+            $entry = ['index' => $index];
+            $path = is_array($request) ? ($request['path'] ?? null) : null;
+            if ($key === 'operations') {
+                $action = is_array($request) ? ($request['operation'] ?? null) : null;
+                $entry['operation'] = is_string($action) ? $action : null;
+            }
+
+            // Jeder Eintrag wird unabhängig validiert und gegen den aktuellen Stand ausgeführt.
+            try {
+                if (!is_array($request)) {
+                    throw new RecoverableToolException('Each request must be an object.');
+                }
+                $results[] = $entry + $execute($request) + ['path' => $path ?? '', 'status' => 'ok'];
+            } catch (RecoverableToolException $error) {
+                $hasFailures = true;
+                $failure = $entry + ['path' => is_string($path) ? $path : null];
+                if ($key === 'operations') {
+                    $targetPath = is_array($request) ? ($request['targetPath'] ?? null) : null;
+                    $failure['targetPath'] = is_string($targetPath) ? $targetPath : null;
+                }
+                $results[] = $failure + ['status' => 'failed', 'error' => $error->getMessage()];
+            }
+        }
+
+        // Erst nach dem letzten Eintrag den aggregierten Fehler an das Modell melden.
+        if ($hasFailures) {
+            $message = 'All ' . $key . ' were attempted in order. ';
+            if ($mutates) {
+                $message .= 'Successful mutations are already applied. Check the current state before retrying failures. ';
+            }
+            throw new RecoverableToolException(
+                $message . 'Retry only failed entries still needed.',
+                result: [$key => $results],
+            );
+        }
+
+        return ['ok' => true, $key => $results];
     }
 
     private function call(string $fileSystemId, callable $callback, string $operation, string $path, ?string $targetPath = null): array
