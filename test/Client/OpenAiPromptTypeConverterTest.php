@@ -525,16 +525,16 @@ final class OpenAiPromptTypeConverterTest extends TestCase
             $ai = new PhoreAi('openai:test-key');
             $invoke = new ReflectionMethod($ai, 'invokeCallbackTool');
 
-            // skill_load liefert rohe Markdown-Daten, kein JSON-String-Literal.
+            // Skill-Batches liefern JSON-Text mit vollständigem Markdown pro Eintrag.
             $load = $converter->convertCallbackTool($tools['skill_load']);
             self::assertStringContainsString('Returns text.', $load['description']);
             self::assertStringNotContainsString('Returns JSON matching this schema:', $load['description']);
-            self::assertSame($markdown, $invoke->invoke($ai, $tools['skill_load'], '{"skill":"format-check"}'));
+            $loaded = json_decode($invoke->invoke($ai, $tools['skill_load'], '{"skills":["format-check"]}'), true, 512, JSON_THROW_ON_ERROR);
+            self::assertSame($markdown, $loaded['skills'][0]['content']);
 
-            // skill_list liefert bereits JSON-Text; der PHPDoc-Hinweis bleibt erhalten.
             $list = $converter->convertCallbackTool($tools['skill_list']);
-            self::assertStringContainsString('Returns text. JSON list of discovered skill metadata.', $list['description']);
-            $metadata = json_decode($invoke->invoke($ai, $tools['skill_list'], '{}'), true, 512, JSON_THROW_ON_ERROR);
+            self::assertStringContainsString('Returns text. JSON with ok and requests', $list['description']);
+            $metadata = json_decode($invoke->invoke($ai, $tools['skill_list'], '{"requests":[{"skill":null,"type":"skills"}]}'), true, 512, JSON_THROW_ON_ERROR)['requests'][0]['skills'];
             self::assertSame('format-check', $metadata[0]['name']);
             self::assertSame('Check result formats.', $metadata[0]['description']);
         } finally {

@@ -125,7 +125,13 @@ final class AiContext
         }
 
         $items = $this->normalizeContextItems($toolSet->getTools());
-        $this->prompts = $this->normalizeContextItems([...$this->prompts, ...$items]);
+        $combined = $this->normalizeContextItems([...$this->prompts, ...$items]);
+        // Skill-Tools dynamisch auflösen, weil die Collection später wachsen kann.
+        if (!$toolSet instanceof SkillCollection) {
+            $skillTools = $this->getToolSet(SkillCollection::class)?->getTools() ?? [];
+            $this->normalizeContextItems([...$combined, ...$skillTools]);
+            $this->prompts = $combined;
+        }
         $this->toolSets[$class] = $toolSet;
 
         return $this;
@@ -814,6 +820,7 @@ final class AiContext
         // Katalog nur initial oder als gezieltes Update senden; Skill-Bodies nie hochstufen.
         $skillSet = $this->getToolSet(SkillCollection::class);
         if ($skillSet !== null) {
+            $contextItems = [...$contextItems, ...$skillSet->getTools()];
             if ($this->responseId === null || $skillCatalogHash !== $this->appliedSkillCatalogHash) {
                 $contextItems = [$skillSet->prompt(), ...$contextItems];
             }
@@ -1029,7 +1036,11 @@ final class AiContext
 
         $skillSet = $this->getToolSet(SkillCollection::class);
         if ($skillSet !== null) {
-            $items[] = ['class' => SkillCollection::class, 'config' => $skillSet->toArray()];
+            $items[] = [
+                'class' => SkillCollection::class,
+                'config' => $skillSet->toArray(),
+                'tools' => array_map(static fn (CallbackTool $tool): array => $tool->toArray(self::STATE_PROVIDER), $skillSet->getTools()),
+            ];
         }
 
         return hash('sha256', Toolkit::jsonEncode($items));

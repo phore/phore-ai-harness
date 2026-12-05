@@ -266,18 +266,22 @@ changing the collection sends one replacement catalog on the next call.
 `initialLoad` adds the selected bodies as user context only at conversation
 start. Later `skill_load` calls return ordinary `function_call_output` items,
 linked by `call_id`; skill bodies are never promoted to developer messages.
-References/assets are readable without granting execution. A single generic
-set of tools supports all skills.
-`skill_read_reference` and `skill_read_asset` return pages of up to 32 KiB by
-default, with a maximum of 64 KiB. Their strict tool schemas require `offset`
-and `maxBytes`: start with `0` and `32768`. These values address source bytes;
+Three generic batch tools support all skills: `skill_list` lists the catalog,
+references, assets or scripts; `skill_load` loads complete skill instructions;
+`skill_read` reads references and assets. Each batch executes in order, preserves
+successful entries and reports recoverable errors per entry. `skill_exec` is
+exposed only if at least one registered skill allows execution, including skills
+added later. The per-skill permission still applies.
+`skill_read` returns pages of up to 32 KiB by default, with a maximum of 64 KiB
+per request. Its strict tool schema requires `offset` and `maxBytes` for every
+entry: start with `0` and `32768`. These values address source bytes;
 follow `nextOffset` until it is null when the complete resource is needed.
 UTF-8 characters stay intact; decode each binary page from base64 before
 concatenating it. The 1 MiB limit still applies to the whole file. These limits
 do not shorten `SKILL.md` or `initialLoad`. Direct PHP `Skill::readFile($path)`
 calls retain their full-resource default.
 With `debug_log` enabled, a brief catalog of skill names and one concise
-lifecycle event per skill load, resource read or script execution are logged;
+lifecycle event per skill batch or script execution are logged;
 contents and command output are omitted. Both `add()` and `addDirectory()`
 accept `options: ['execTimeout' => 60]` (seconds; default 30) to terminate
 long-running skill scripts and report a timeout error.

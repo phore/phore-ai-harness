@@ -900,11 +900,7 @@ final class PhoreAi
         $skillEvent = match ($tool->name()) {
             'skill_list' => 'skills_listed',
             'skill_load' => 'skill_loaded',
-            'skill_list_references' => 'skill_references_listed',
-            'skill_read_reference' => 'skill_reference_read',
-            'skill_list_assets' => 'skill_assets_listed',
-            'skill_read_asset' => 'skill_asset_read',
-            'skill_list_scripts' => 'skill_scripts_listed',
+            'skill_read' => 'skill_resources_read',
             'skill_exec' => 'skill_executed',
             default => null,
         };
@@ -914,6 +910,7 @@ final class PhoreAi
         $context->toolCalls++;
         $started = hrtime(true);
         $status = 'failed';
+        $skillBatch = null;
         try {
             try {
                 $root = json_decode($json, false, 512, JSON_THROW_ON_ERROR);
@@ -923,6 +920,7 @@ final class PhoreAi
                 $arguments = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
                 $result = call_user_func_array($tool->callback(), $arguments);
             } catch (RecoverableToolException $error) {
+                $skillBatch = $error->result;
                 $context->error($error, $details, 'Recoverable tool error; correct the input or choose another approach.', deduplicate: false);
                 $context->retryPending = true;
                 return $this->recoverableToolOutput($error);
@@ -956,6 +954,27 @@ final class PhoreAi
                             $summary[$key] = $input[$key];
                         }
                     }
+                }
+                if ($skillEvent !== 'skill_executed') {
+                    // Nur Ergebnis-Metadaten übernehmen, niemals Skill-/Resource-Inhalte.
+                    $batch = $skillBatch ?? (isset($output) && is_string($output) ? json_decode($output, true) : null);
+                    $entries = $batch['requests'] ?? $batch['skills'] ?? [];
+                    $summary['entries'] = [];
+                    if (is_array($entries)) {
+                        foreach ($entries as $entry) {
+                            if (!is_array($entry)) {
+                                continue;
+                            }
+                            $metadata = [];
+                            foreach (['index', 'skill', 'type', 'path', 'status'] as $key) {
+                                if (isset($entry[$key]) && (is_string($entry[$key]) || is_int($entry[$key]))) {
+                                    $metadata[$key] = $entry[$key];
+                                }
+                            }
+                            $summary['entries'][] = $metadata;
+                        }
+                    }
+                    $summary['count'] = count($summary['entries']);
                 }
                 if ($skillEvent === 'skill_executed' && isset($output) && is_string($output)) {
                     $result = json_decode($output, true);

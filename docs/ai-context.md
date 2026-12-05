@@ -598,9 +598,34 @@ Siehe die offiziellen Unterlagen zu
 [Function Calling](https://developers.openai.com/api/docs/guides/function-calling)
 und zur [Delegation an Tool-Inhalte](https://model-spec.openai.com/2026-10-29.html).
 
+### Skill-Batches und Ressourcen
+
+| Tool | Eingabe |
+| --- | --- |
+| `skill_list` | `requests`: Einträge mit `skill` und `type` (`skills`, `references`, `assets`, `scripts`). Beim Katalog ist `skill: null` Pflicht. |
+| `skill_load` | `skills`: Liste exakter Skill-Namen |
+| `skill_read` | `requests`: Einträge mit `skill`, `path`, `offset`, `maxBytes` |
+| `skill_exec` | `skill`, `script`, `args`; nur verfügbar, wenn mindestens ein Skill `allowExec: true` hat. |
+
+Die drei lesenden Tools verarbeiten nichtleere Listen sequenziell. Ein
+Ergebnis enthält `ok: true` und die Liste `skills` bzw. `requests`.
+Jeder Eintrag enthält `index`, `status` und Skill-/Ressourcenkennung.
+`skill_list` liefert je nach Typ den Skill-Katalog (`skills`), Dateipfade
+(`files`) oder `scripts`, `bin`, `allowExec` und `execTimeout`.
+`skill_load` liefert die vollständige SKILL.md als `content`.
+Bei einem recoverable Error werden die übrigen Einträge weiter abgearbeitet;
+die Exception-Rückgabe enthält alle Ergebnisse unter `result.skills` bzw.
+`result.requests`, fehlgeschlagene Einträge mit `status: failed` und `error`.
+Nur noch benötigte, fehlgeschlagene Einträge erneut anfordern.
+
+`skill_exec` führt weiterhin ein einzelnes Skript aus. Die Freigabe gilt
+nur für den jeweiligen Skill. Beim späteren Registrieren des ersten
+ausführbaren Skills wird die zusätzliche Tool-Definition im nächsten Request
+bereitgestellt. Die bestehenden direkten PHP-APIs bleiben unverändert.
+
 ### Skill-Ressourcen seitenweise lesen
 
-`skill_read_reference` und `skill_read_asset` liefern bei der vorgesehenen
+`skill_read` liefert je Resource-Request bei der vorgesehenen
 Standardgröße höchstens 32 KiB Quelldaten. Damit gelangt bei einer großen
 Ressource zunächst nur die erste Seite in den Kontext. Das Modell kann gezielt
 weiterlesen; wenn eine Referenz vollständig befolgt werden muss, sind alle
@@ -615,16 +640,17 @@ benötigten Seiten zu lesen. Die vollständige `SKILL.md` aus `skill_load` oder
 | `totalBytes` | Größe der gesamten Ressource vor einer Base64-Kodierung. |
 | `nextOffset` | Startbyte der nächsten Seite; `null` bedeutet Dateiende. |
 
-Das strikte Function-Tool-Schema verlangt alle vier Eingabeparameter `skill`,
-`path`, `offset` und `maxBytes`. Der erste Aufruf verwendet `offset: 0` und
+Das strikte Function-Tool-Schema verlangt je Eintrag alle vier Felder `skill`,
+`path`, `offset` und `maxBytes`. Der erste Abruf verwendet `offset: 0` und
 `maxBytes: 32768`, sofern keine andere Seitengröße benötigt wird. Die Defaults
-der PHP-Callbacks machen diese Parameter im OpenAI-Schema nicht optional.
+der PHP-Callbacks machen diese Felder im OpenAI-Schema nicht optional.
 
 UTF-8-Seiten enden an einer vollständigen Zeichengrenze und können daher bis
 zu drei Bytes kürzer ausfallen. Binärseiten werden unabhängig Base64-kodiert:
 zum Zusammensetzen jede Seite einzeln dekodieren und danach die Rohbytes
 verketten. Offsets beziehen sich immer auf die Quelldaten. Die JSON-Hülle und
 die Base64-Vergrößerung kommen hinzu; die Seitengröße ist kein Tokenlimit.
+Das Limit gilt je Request, nicht für den gesamten Batch.
 Die Datei muss weiterhin insgesamt in das bestehende Limit von 1 MiB passen.
 
 Die direkte PHP-API bleibt abwärtskompatibel:
@@ -634,7 +660,8 @@ Offset größer 0 ergänzt die Bereichsmetadaten. Bei `maxBytes: null` wird der
 Rest ab `offset` gelesen. Ein Offset am Dateiende ist erlaubt und liefert eine
 leere Seite; negative oder zu große Offsets, unzulässige Seitengrößen und
 Offsets innerhalb eines UTF-8-Zeichens lösen `InvalidArgumentException` aus.
-Die Lesetools melden ungültige Bereiche als korrigierbare Tool-Fehler zurück.
+`skill_read` meldet ungültige Bereiche als korrigierbare Fehler pro Eintrag
+zurück. Zugriffe bleiben auf `references/` und `assets/` beschränkt.
 
 ### Endantwort und Tool-Rückgabeformat
 
@@ -655,9 +682,10 @@ werden, während die verkettete Provider-History ihre Nachrichten und Phasen
 behält. OpenAI beschreibt die Unterscheidung und das unveränderte Weiterreichen
 der Phase in der [Deployment-Checkliste](https://developers.openai.com/api/docs/guides/deployment-checklist).
 
-Bei PHP-Callbacks bleibt ein `string` unveränderter Text. Das gilt sowohl für
-Markdown aus `skill_load` als auch für bereits JSON-kodierten Text aus
-`skill_list`. Gewöhnliche Arrays und Objekte werden dagegen JSON-kodiert;
+Bei PHP-Callbacks bleibt ein `string` unveränderter Text. Das gilt auch
+für die bereits JSON-kodierten Skill-Batches; Markdown aus `skill_load`
+steht im jeweiligen `content`-Feld. Gewöhnliche Arrays und Objekte werden
+dagegen JSON-kodiert;
 `MultiPrompt`, `AiImage` und `ImagePrompt` liefern ihre unterstützten multimodalen
 Content-Arrays. Die Toolbeschreibung benennt diese Formate und behält fachliche
 Rückgabebeschreibungen sowie strukturierte Schemas bei. OpenAI erlaubt
