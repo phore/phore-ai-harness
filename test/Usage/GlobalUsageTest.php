@@ -172,6 +172,71 @@ final class GlobalUsageTest extends TestCase
         self::assertEqualsWithDelta(0.042, $usage->getStats($estimator)['totalCostUsd'], 1e-12);
     }
 
+    public function testDisjointCostsAndToolCountsAcrossModelsAndFailedCalls(): void
+    {
+        $usage = new GlobalUsage();
+        $first = $usage->begin('gpt-6.2-sol');
+        $usage->finish($first, [
+            'usage' => [
+                'input_tokens' => 12000, 'output_tokens' => 500,
+                'input_tokens_details' => [
+                    'cached_tokens' => 4000, 'cache_write_tokens' => 7000,
+                    'cache_write_tokens_details' => ['ttl_30m_tokens' => 3000, 'ttl_12h_tokens' => 4000],
+                ],
+                'output_tokens_details' => ['reasoning_tokens' => 200],
+            ],
+            'output' => [
+                ['type' => 'function_call'], ['type' => 'function_call'],
+                ['type' => 'web_search_call'], ['type' => 'message'],
+            ],
+        ]);
+        $firstStats = $usage->getStats();
+        self::assertEqualsWithDelta(0.004, $firstStats['costBreakdownUsd']['uncachedInput'], 1e-12);
+        self::assertEqualsWithDelta(0.0008, $firstStats['costBreakdownUsd']['cachedInput'], 1e-12);
+        self::assertEqualsWithDelta(0.015, $firstStats['costBreakdownUsd']['cacheWrite30m'], 1e-12);
+        self::assertEqualsWithDelta(0.04, $firstStats['costBreakdownUsd']['cacheWrite12h'], 1e-12);
+        self::assertEqualsWithDelta(0.0045, $firstStats['costBreakdownUsd']['output'], 1e-12);
+        self::assertEqualsWithDelta(0.003, $firstStats['costBreakdownUsd']['reasoning'], 1e-12);
+        self::assertEqualsWithDelta(0.0673, $firstStats['totalCostUsd'], 1e-12);
+        self::assertSame(['function_call' => 2, 'web_search_call' => 1], $firstStats['toolCallsByType']);
+
+        $usage->finish($usage->begin('gpt-5-mini'), [
+            'usage' => [
+                'input_tokens' => 1000, 'output_tokens' => 100,
+                'input_tokens_details' => ['cached_tokens' => 200, 'cache_write_tokens' => 400],
+                'output_tokens_details' => ['reasoning_tokens' => 50],
+            ],
+            'output' => [['type' => 'function_call']],
+        ], true);
+        $usage->finish($usage->begin('gpt-5-mini'), failed: true);
+        $stats = $usage->getStats();
+        self::assertSame(3, $stats['requests']);
+        self::assertSame(2, $stats['errors']);
+        self::assertSame(1, $stats['missingUsageRequests']);
+        self::assertNull($stats['totalCostUsd']);
+        self::assertEqualsWithDelta(0.06773, $stats['knownCostUsd'], 1e-12);
+        self::assertEqualsWithDelta($stats['knownCostUsd'], array_sum($stats['costBreakdownUsd']), 1e-12);
+        self::assertEqualsWithDelta(0.0031, $stats['costBreakdownUsd']['reasoning'], 1e-12);
+        self::assertSame(['function_call' => 3, 'web_search_call' => 1], $stats['toolCallsByType']);
+        self::assertSame(2, $firstStats['toolCallsByType']['function_call']);
+        self::assertSame(3000, $stats['cacheWrite30mTokens']);
+        self::assertSame(7400, $stats['cacheWriteTokens']);
+    }
+
+    public function testCostBreakdownClampsSubsetsAndUsesTheSameRatesAsEstimate(): void
+    {
+        $estimator = new CostEstimator();
+        $costs = $estimator->estimateBreakdown('gpt-5-mini', 100, 200, 30, 50, 50, 90);
+        self::assertSame(0.0, $costs['uncachedInput']);
+        self::assertSame(0.0, $costs['cacheWrite12h']);
+        self::assertSame(0.0, $costs['output']);
+        self::assertEqualsWithDelta(0.00006, $costs['reasoning'], 1e-12);
+        self::assertEqualsWithDelta($estimator->estimate('gpt-5-mini', 100, 200, 30, 50, 50)[2],
+            array_sum($costs), 1e-12);
+        self::assertSame(array_fill_keys(CostEstimator::COST_CATEGORIES, null),
+            $estimator->estimateBreakdown(null, 100, 0, 30));
+    }
+
     public function testUnknownPricesAndMissingUsageAreExplicitAndCanBeRepriced(): void
     {
         $usage = new GlobalUsage();
