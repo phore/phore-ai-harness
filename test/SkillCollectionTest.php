@@ -128,15 +128,15 @@ final class SkillCollectionTest extends TestCase
             $tools[$tool->name()] = $tool->callback();
         }
 
-        // Beide Tool-Defaults begrenzen die Ausgabe, ohne den restlichen Inhalt zu verlieren.
-        foreach (['skill_read_reference' => 'references/large.md', 'skill_read_asset' => 'assets/large.txt'] as $name => $path) {
+        // Beide Ressourcenarten verwenden dieselben Seitenlimits.
+        foreach (['references/large.md', 'assets/large.txt'] as $path) {
             file_put_contents($this->root . '/pdf-tools/' . $path, $content);
-            $read = $tools[$name];
+            $read = $tools['skill_read'];
             $offset = 0;
             $reconstructed = '';
             do {
-                $json = $offset === 0 ? $read('pdf-tools', $path) : $read('pdf-tools', $path, $offset);
-                $page = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+                $json = $read([['skill' => 'pdf-tools', 'path' => $path, 'offset' => $offset]]);
+                $page = json_decode($json, true, 512, JSON_THROW_ON_ERROR)['requests'][0];
                 self::assertSame($path, $page['path']);
                 self::assertSame('utf-8', $page['encoding']);
                 self::assertSame($offset, $page['offset']);
@@ -149,7 +149,7 @@ final class SkillCollectionTest extends TestCase
             } while ($page['nextOffset'] !== null);
             self::assertSame($content, $reconstructed);
 
-            $maximum = json_decode($read('pdf-tools', $path, 0, 65536), true, 512, JSON_THROW_ON_ERROR);
+            $maximum = json_decode($read([['skill' => 'pdf-tools', 'path' => $path, 'offset' => 0, 'maxBytes' => 65536]]), true, 512, JSON_THROW_ON_ERROR)['requests'][0];
             self::assertSame(65536, strlen($maximum['content']));
             self::assertSame(65536, $maximum['nextOffset']);
         }
@@ -165,25 +165,38 @@ final class SkillCollectionTest extends TestCase
         }
         $converter = new OpenAiPromptTypeConverter();
 
-        // PHP-Defaults ersetzen keine Pflichtparameter im strikten API-Schema.
-        foreach (['skill_read_reference', 'skill_read_asset'] as $name) {
-            $definition = $converter->convertCallbackTool($tools[$name]);
-            $schema = $definition['parameters'];
-            self::assertTrue($definition['strict']);
-            self::assertSame(['skill', 'path', 'offset', 'maxBytes'], $schema['required']);
-            self::assertFalse($schema['additionalProperties']);
-            foreach (['offset', 'maxBytes'] as $parameter) {
-                self::assertSame('integer', $schema['properties'][$parameter]['type']);
-                self::assertArrayNotHasKey('default', $schema['properties'][$parameter]);
-            }
-            self::assertStringContainsString('start at 0', $schema['properties']['offset']['description']);
-            self::assertStringContainsString('use 32768', $schema['properties']['maxBytes']['description']);
-            self::assertStringContainsString('offset=0', $definition['description']);
-            self::assertStringContainsString('maxBytes=32768', $definition['description']);
-            self::assertStringContainsString(
-                'JSON page with path, encoding, content, offset, totalBytes and nextOffset',
-                $definition['description'],
-            );
+        self::assertSame(['skill_list', 'skill_load', 'skill_read'], array_keys($tools));
+        $definition = $converter->convertCallbackTool($tools['skill_read']);
+        $schema = $definition['parameters'];
+        self::assertTrue($definition['strict']);
+        self::assertSame(['requests'], $schema['required']);
+        self::assertFalse($schema['additionalProperties']);
+        self::assertSame('array', $schema['properties']['requests']['type']);
+        $nested = json_encode($schema, JSON_THROW_ON_ERROR);
+        foreach (['skill', 'path', 'offset', 'maxBytes'] as $field) {
+            self::assertStringContainsString('"' . $field . '"', $nested);
+        }
+        self::assertStringContainsString('offset=0', $definition['description']);
+        self::assertStringContainsString('maxBytes=32768', $definition['description']);
+
+        $list = $converter->convertCallbackTool($tools['skill_list'])['parameters'];
+        self::assertSame(['requests'], $list['required']);
+        self::assertSame('array', $list['properties']['requests']['type']);
+        $load = $converter->convertCallbackTool($tools['skill_load'])['parameters'];
+        self::assertSame(['skills'], $load['required']);
+        self::assertSame('array', $load['properties']['skills']['type']);
+        self::assertSame('string', $load['properties']['skills']['items']['type']);
+
+        // Die optionale Definition erscheint auch nach dem ersten getTools()-Aufruf.
+        $skills->add($this->root . '/themejs-edit', ['allowExec' => true]);
+        $enabled = $skills->getTools();
+        self::assertSame(['skill_list', 'skill_load', 'skill_read', 'skill_exec'], array_map(static fn ($tool) => $tool->name(), $enabled));
+        self::assertSame(array_values($tools), array_slice($enabled, 0, 3));
+        try {
+            ($enabled[3]->callback())('pdf-tools', 'scripts/hello.php', ['denied']);
+            self::fail('A registered exec tool must not enable execution for other skills.');
+        } catch (InvalidArgumentException $error) {
+            self::assertStringContainsString('Execution is disabled for skill: pdf-tools', $error->getMessage());
         }
     }
 
@@ -199,23 +212,27 @@ final class SkillCollectionTest extends TestCase
         $invoke = new \ReflectionMethod($ai, 'invokeCallbackTool');
 
         // Falsche Bereiche werden zu korrigierbaren Tool-Ergebnissen, nicht zu einem Abbruch.
-        foreach (['skill_read_reference' => 'references/unicode.md', 'skill_read_asset' => 'assets/unicode.txt'] as $name => $path) {
+        foreach (['references/unicode.md', 'assets/unicode.txt'] as $path) {
             file_put_contents($this->root . '/pdf-tools/' . $path, 'ABC😀Z');
             foreach ([[-1, 4], [9, 4], [4, 4], [0, 3], [0, 65537]] as [$offset, $maxBytes]) {
-                $arguments = json_encode([
-                    'skill' => 'pdf-tools', 'path' => $path, 'offset' => $offset, 'maxBytes' => $maxBytes,
-                ], JSON_THROW_ON_ERROR);
-                $result = json_decode($invoke->invoke($ai, $tools[$name], $arguments), true, 512, JSON_THROW_ON_ERROR);
+                $arguments = json_encode(['requests' => [
+                    ['skill' => 'pdf-tools', 'path' => $path, 'offset' => $offset, 'maxBytes' => $maxBytes],
+                    ['skill' => 'pdf-tools', 'path' => $path, 'offset' => 0, 'maxBytes' => 4],
+                ]], JSON_THROW_ON_ERROR);
+                $result = json_decode($invoke->invoke($ai, $tools['skill_read'], $arguments), true, 512, JSON_THROW_ON_ERROR);
                 self::assertFalse($result['ok']);
                 self::assertSame('recoverable_tool_error', $result['error']['type']);
                 self::assertTrue($result['error']['retryable']);
-                self::assertStringContainsString($path, $result['error']['message']);
+                $entries = $result['result']['requests'];
+                self::assertSame(['failed', 'ok'], array_column($entries, 'status'));
+                self::assertStringContainsString($path, $entries[0]['error']);
+                self::assertSame('ABC', $entries[1]['content']);
             }
 
-            $corrected = json_encode([
-                'skill' => 'pdf-tools', 'path' => $path, 'offset' => 0, 'maxBytes' => 4,
-            ], JSON_THROW_ON_ERROR);
-            $page = json_decode($invoke->invoke($ai, $tools[$name], $corrected), true, 512, JSON_THROW_ON_ERROR);
+            $corrected = json_encode(['requests' => [
+                ['skill' => 'pdf-tools', 'path' => $path, 'offset' => 0, 'maxBytes' => 4],
+            ]], JSON_THROW_ON_ERROR);
+            $page = json_decode($invoke->invoke($ai, $tools['skill_read'], $corrected), true, 512, JSON_THROW_ON_ERROR)['requests'][0];
             self::assertSame('ABC', $page['content']);
             self::assertSame(3, $page['nextOffset']);
 
@@ -270,7 +287,7 @@ final class SkillCollectionTest extends TestCase
         $skills->add($this->root . '/pdf-tools');
         $read = null;
         foreach ($skills->getTools() as $tool) {
-            if ($tool->name() === 'skill_read_asset') {
+            if ($tool->name() === 'skill_read') {
                 $read = $tool->callback();
             }
         }
@@ -280,7 +297,7 @@ final class SkillCollectionTest extends TestCase
         $offset = 0;
         $reconstructed = '';
         do {
-            $page = json_decode($read('pdf-tools', 'assets/large.bin', $offset), true, 512, JSON_THROW_ON_ERROR);
+            $page = json_decode($read([['skill' => 'pdf-tools', 'path' => 'assets/large.bin', 'offset' => $offset]]), true, 512, JSON_THROW_ON_ERROR)['requests'][0];
             self::assertSame('base64', $page['encoding']);
             self::assertSame($offset, $page['offset']);
             self::assertSame(strlen($content), $page['totalBytes']);
@@ -294,7 +311,7 @@ final class SkillCollectionTest extends TestCase
         } while ($page['nextOffset'] !== null);
         self::assertSame($content, $reconstructed);
 
-        $tail = json_decode($read('pdf-tools', 'assets/large.bin', strlen($content) - 4, 4), true, 512, JSON_THROW_ON_ERROR);
+        $tail = json_decode($read([['skill' => 'pdf-tools', 'path' => 'assets/large.bin', 'offset' => strlen($content) - 4, 'maxBytes' => 4]]), true, 512, JSON_THROW_ON_ERROR)['requests'][0];
         self::assertSame('base64', $tail['encoding']);
         self::assertSame('tail', base64_decode($tail['content'], true));
         self::assertNull($tail['nextOffset']);
@@ -422,6 +439,31 @@ final class SkillCollectionTest extends TestCase
         self::assertSame($skills, $context->skills());
         self::assertSame($skills, $context->getToolSet(SkillCollection::class));
         self::assertSame($skills->getTools(), $skills->getTools());
+        $skills->add($this->root . '/themejs-edit');
+        $tools = array_column(array_map(static fn ($tool) => ['name' => $tool->name(), 'callback' => $tool->callback()], $skills->getTools()), 'callback', 'name');
+        try {
+            $tools['skill_load'](['pdf-tools', 'missing', 'themejs-edit']);
+            self::fail('Expected a recoverable missing skill.');
+        } catch (RecoverableToolException $error) {
+            $entries = $error->result['skills'];
+            self::assertSame(['pdf-tools', 'missing', 'themejs-edit'], array_column($entries, 'skill'));
+            self::assertSame(['ok', 'failed', 'ok'], array_column($entries, 'status'));
+            self::assertSame([0, 1, 2], array_column($entries, 'index'));
+            self::assertSame($skills->get('pdf-tools')->load(), $entries[0]['content']);
+            self::assertSame($skills->get('themejs-edit')->load(), $entries[2]['content']);
+        }
+
+        $listed = json_decode($tools['skill_list']([
+            ['skill' => null, 'type' => 'skills'],
+            ['skill' => 'pdf-tools', 'type' => 'references'],
+            ['skill' => 'themejs-edit', 'type' => 'assets'],
+            ['skill' => 'pdf-tools', 'type' => 'scripts'],
+        ]), true, 512, JSON_THROW_ON_ERROR)['requests'];
+        self::assertSame(['pdf-tools', 'themejs-edit'], array_column($listed[0]['skills'], 'name'));
+        self::assertSame(['references/help.md'], $listed[1]['files']);
+        self::assertSame(['assets/data.bin'], $listed[2]['files']);
+        self::assertFalse($listed[3]['allowExec']);
+        self::assertSame(['scripts/delay.php', 'scripts/hello.php'], $listed[3]['scripts']);
 
         $id = AiContextRegistry::resolve(['ai_context' => 'skill-context']);
         $id->skills()->add($this->root . '/themejs-edit');
@@ -523,11 +565,15 @@ final class SkillCollectionTest extends TestCase
         $callback = new \ReflectionMethod($ai, 'invokeLoggedCallback');
 
         foreach ([
-            ['skill_load', ['skill' => 'pdf-tools']],
-            ['skill_list_references', ['skill' => 'pdf-tools']],
-            ['skill_read_reference', ['skill' => 'pdf-tools', 'path' => 'references/help.md']],
-            ['skill_list_assets', ['skill' => 'pdf-tools']],
-            ['skill_read_asset', ['skill' => 'pdf-tools', 'path' => 'assets/data.bin']],
+            ['skill_load', ['skills' => ['pdf-tools']]],
+            ['skill_list', ['requests' => [
+                ['skill' => 'pdf-tools', 'type' => 'references'],
+                ['skill' => 'pdf-tools', 'type' => 'assets'],
+            ]]],
+            ['skill_read', ['requests' => [
+                ['skill' => 'pdf-tools', 'path' => 'references/help.md'],
+                ['skill' => 'pdf-tools', 'path' => 'assets/data.bin'],
+            ]]],
             ['skill_exec', ['skill' => 'pdf-tools', 'script' => 'scripts/hello.php', 'args' => ['private-input']]],
         ] as $index => [$name, $arguments]) {
             $callback->invoke($ai, $tools[$name], json_encode($arguments, JSON_THROW_ON_ERROR), 'call_' . $index, $context);
@@ -539,19 +585,22 @@ final class SkillCollectionTest extends TestCase
             static fn (LogEvent $event): bool => str_starts_with($event->type, 'skill'),
         ));
         foreach (['tool_result', 'tool_context'] as $type) {
-            self::assertCount(6, array_filter(
+            self::assertCount(4, array_filter(
                 $logger->events,
                 static fn (LogEvent $event): bool => $event->type === $type,
             ));
         }
         self::assertSame(
-            ['skill_loaded', 'skill_references_listed', 'skill_reference_read',
-                'skill_assets_listed', 'skill_asset_read', 'skill_executed'],
+            ['skill_loaded', 'skills_listed', 'skill_resources_read', 'skill_executed'],
             array_column($skillEvents, 'type'),
         );
-        self::assertSame('references/help.md', $skillEvents[2]->context['path']);
-        self::assertSame('assets/data.bin', $skillEvents[4]->context['path']);
-        self::assertSame(0, $skillEvents[5]->context['exitCode']);
+        self::assertSame(['pdf-tools'], array_column($skillEvents[0]->context['entries'], 'skill'));
+        self::assertSame(['references', 'assets'], array_column($skillEvents[1]->context['entries'], 'type'));
+        self::assertSame(['references/help.md', 'assets/data.bin'], array_column($skillEvents[2]->context['entries'], 'path'));
+        self::assertSame(['ok', 'ok'], array_column($skillEvents[2]->context['entries'], 'status'));
+        self::assertSame(0, $skillEvents[3]->context['exitCode']);
+        self::assertStringNotContainsString('Reference content', json_encode($logger->events, JSON_THROW_ON_ERROR));
+        self::assertStringNotContainsString('Instructions.', json_encode($logger->events, JSON_THROW_ON_ERROR));
 
         // Kein Event darf Eingaben oder Ausgaben in Context oder Message offenlegen.
         foreach ($logger->events as $event) {

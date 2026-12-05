@@ -764,6 +764,7 @@ final class AiContextTest extends TestCase
             self::assertStringContainsString('# Alpha body marker', json_encode($first['input'][2]));
             self::assertSame(1, substr_count(json_encode($first['input']), '# Alpha body marker'));
             self::assertArrayNotHasKey('instructions', $first);
+            self::assertSame(['skill_list', 'skill_load', 'skill_read'], array_column($first['tool_choice']['tools'], 'name'));
             $alphaState = json_decode($context->exportState(), true, 512, JSON_THROW_ON_ERROR);
             $alphaHash = $alphaState['state']['skillCatalogHash'];
             self::assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $alphaHash);
@@ -781,12 +782,15 @@ final class AiContextTest extends TestCase
             mkdir($directory . '/beta', 0700);
             file_put_contents($directory . '/beta/SKILL.md',
                 "---\nname: beta\ndescription: Beta metadata\n---\n# Beta body marker\n");
-            $skills->add($directory . '/beta', ['initialLoad' => true]);
+            $skills->add($directory . '/beta', ['initialLoad' => true, 'allowExec' => true]);
             $context->text('Use the extended catalog.');
             $updated = $this->lastRequest();
-            self::assertSame(['developer', 'user'], array_column($updated['input'], 'role'));
-            self::assertStringContainsString('alpha: Alpha metadata', json_encode($updated['input'][0]));
-            self::assertStringContainsString('beta: Beta metadata', json_encode($updated['input'][0]));
+            self::assertSame(['developer', 'developer', 'user'], array_column($updated['input'], 'role'));
+            self::assertSame('additional_tools', $updated['input'][0]['type']);
+            self::assertSame(['skill_exec'], array_column($updated['input'][0]['tools'], 'name'));
+            self::assertStringContainsString('alpha: Alpha metadata', json_encode($updated['input'][1]));
+            self::assertStringContainsString('beta: Beta metadata', json_encode($updated['input'][1]));
+            self::assertContains('skill_exec', array_column($updated['tool_choice']['tools'], 'name'));
             self::assertStringNotContainsString('# Alpha body marker', json_encode($updated));
             self::assertStringNotContainsString('# Beta body marker', json_encode($updated));
             self::assertContains('skill_load', array_column($updated['tool_choice']['tools'], 'name'));
@@ -802,7 +806,8 @@ final class AiContextTest extends TestCase
             $restored->text('Continue restored state.');
             self::assertSame(['user'], array_column($this->lastRequest()['input'], 'role'));
             $restored->rollback('alpha')->text('Branch from the earlier catalog.');
-            self::assertStringContainsString('beta: Beta metadata', json_encode($this->lastRequest()['input'][0]));
+            self::assertSame(['skill_exec'], array_column($this->lastRequest()['input'][0]['tools'], 'name'));
+            self::assertStringContainsString('beta: Beta metadata', json_encode($this->lastRequest()['input'][1]));
             self::assertStringNotContainsString('# Beta body marker', json_encode($this->lastRequest()));
 
             // Raw-Resume deklariert nur die Tools erneut, nicht den Katalog.
