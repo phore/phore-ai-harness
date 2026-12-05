@@ -143,7 +143,15 @@ final class GlobalUsage
             'inputTokens', 'outputTokens', 'totalTokens', 'reasoningOutputTokens',
             'cachedInputTokens', 'uncachedInputTokens', 'cacheWriteTokens', 'cacheWrite30mTokens', 'cacheWrite12hTokens',
         ] as $key) {
-            $stats[$key] += max(0, $usage->$key);
+            // Reasoning is a subset of output, not additional billable tokens.
+            $stats[$key] += max(0, $key === 'reasoningOutputTokens'
+                ? min($usage->$key, $usage->outputTokens) : $usage->$key);
+        }
+        foreach (is_array($body['output'] ?? null) ? $body['output'] : [] as $item) {
+            $type = is_array($item) ? ($item['type'] ?? null) : null;
+            if (is_string($type) && str_ends_with($type, '_call')) {
+                $stats['toolCallsByType'][$type] = ($stats['toolCallsByType'][$type] ?? 0) + 1;
+            }
         }
     }
 
@@ -153,6 +161,8 @@ final class GlobalUsage
      * model/reasoningEffort describe the latest request update, not aggregates.
      * Provider response metadata takes precedence over sent request metadata.
      * inputTokens includes reads/writes; cacheHitRate = sum(reads) / sum(input), null without input.
+     * costBreakdownUsd contains known disjoint token-cost subtotals; toolCallsByType
+     * counts provider output call items (not executions or separately billed fees).
      */
     public function getStats(?CostEstimator $estimator = null): array
     {
@@ -162,16 +172,28 @@ final class GlobalUsage
         $total['fallbackRequests'] = 0;
         $total['knownCostUsd'] = 0.0;
         $models = [];
+        $costBreakdown = array_fill_keys(CostEstimator::COST_CATEGORIES, 0.0);
+        $toolCallsByType = [];
         foreach ($this->models as $model => $counters) {
-            [, , $cost] = $estimator->estimate(
+            $breakdown = $estimator->estimateBreakdown(
                 (string) $model,
                 $counters['inputTokens'],
                 $counters['cachedInputTokens'],
                 $counters['outputTokens'],
                 $counters['cacheWriteTokens'],
                 $counters['cacheWrite12hTokens'],
+                $counters['reasoningOutputTokens'],
             );
+            $cost = $breakdown['uncachedInput'] === null ? null : array_sum($breakdown);
             $row = $counters;
+            $row['costBreakdownUsd'] = [];
+            foreach ($breakdown as $category => $amount) {
+                $row['costBreakdownUsd'][$category] = $amount ?? 0.0;
+                $costBreakdown[$category] += $amount ?? 0.0;
+            }
+            foreach ($row['toolCallsByType'] as $type => $count) {
+                $toolCallsByType[$type] = ($toolCallsByType[$type] ?? 0) + $count;
+            }
             $row['cacheHitRate'] = $row['inputTokens'] > 0
                 ? (float) ($row['cachedInputTokens'] / $row['inputTokens']) : null;
             $priceInfo = $estimator->getPriceInfo((string) $model);
@@ -185,14 +207,17 @@ final class GlobalUsage
                 ? $row['knownCostUsd'] : null;
             $models[$model] = $row;
             foreach (array_keys($total) as $key) {
-                $total[$key] += $row[$key];
+                if ($key !== 'toolCallsByType') {
+                    $total[$key] += $row[$key];
+                }
             }
         }
         $total['totalCostUsd'] = $total['missingUsageRequests'] + $total['pendingRequests'] + $total['unpricedRequests'] === 0
             ? $total['knownCostUsd'] : null;
         $total['cacheHitRate'] = $total['inputTokens'] > 0
             ? (float) ($total['cachedInputTokens'] / $total['inputTokens']) : null;
-        return [...$total, 'currency' => 'USD', 'estimated' => true, 'models' => $models,
+        return [...$total, 'costBreakdownUsd' => $costBreakdown, 'toolCallsByType' => $toolCallsByType,
+            'currency' => 'USD', 'estimated' => true, 'models' => $models,
             'model' => $this->model, 'reasoningEffort' => $this->reasoningEffort];
     }
 
@@ -204,6 +229,7 @@ final class GlobalUsage
             'totalTokens' => 0, 'cachedInputTokens' => 0, 'reasoningOutputTokens' => 0,
             'uncachedInputTokens' => 0, 'cacheWriteTokens' => 0,
             'cacheWrite30mTokens' => 0, 'cacheWrite12hTokens' => 0,
+            'toolCallsByType' => [],
         ];
     }
 }

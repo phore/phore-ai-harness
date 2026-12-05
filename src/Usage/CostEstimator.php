@@ -62,6 +62,10 @@ final class CostEstimator
     private const NANO_PATTERN = '~(?:^|[-_./:])nano(?:$|[-_./:])~i';
     private const HIGH_PATTERN = '~(?:^|[-_./:])(?:pro|max|ultra|opus|astra)(?:$|[-_./:])~i';
 
+    public const COST_CATEGORIES = [
+        'uncachedInput', 'cachedInput', 'cacheWrite30m', 'cacheWrite12h', 'output', 'reasoning',
+    ];
+
     private array $prices;
 
     /** @param array<string, array{input: float, cachedInput: float|null, output: float}> $overrides */
@@ -103,9 +107,46 @@ final class CostEstimator
         int $cacheWriteTokens = 0,
         int $cacheWrite12hTokens = 0,
     ): array {
+        $costs = $this->estimateBreakdown(
+            $model, $inputTokens, $cachedInputTokens, $outputTokens, $cacheWriteTokens, $cacheWrite12hTokens,
+        );
+        if ($costs['uncachedInput'] === null) {
+            return [null, null, null];
+        }
+
+        $inputCostUsd = $costs['uncachedInput'] + $costs['cachedInput']
+            + $costs['cacheWrite30m'] + $costs['cacheWrite12h'];
+        $outputCostUsd = $costs['output'];
+        return [$inputCostUsd, $outputCostUsd, $inputCostUsd + $outputCostUsd];
+    }
+
+    /**
+     * Estimate disjoint token-cost categories in USD. Reasoning is a subset of
+     * output; cache reads and writes are subsets of input. The 30m category
+     * includes writes without a reported TTL, priced at the 30m rate.
+     *
+     * @param int $inputTokens Total input including reads/writes.
+     * @param int $cachedInputTokens Billed cache reads.
+     * @param int $outputTokens Total output including reasoning.
+     * @param int $cacheWriteTokens Total billed cache writes.
+     * @param int $cacheWrite12hTokens 12h subset of writes.
+     * @param int $reasoningOutputTokens Reported reasoning subset of output.
+     * @return array{uncachedInput: ?float, cachedInput: ?float, cacheWrite30m: ?float, cacheWrite12h: ?float, output: ?float, reasoning: ?float}
+     * @example $estimator->estimateBreakdown('gpt-6.2-sol', 12000, 4000, 500, 7000, 4000, 200);
+     * @see estimate()
+     */
+    public function estimateBreakdown(
+        ?string $model,
+        int $inputTokens,
+        int $cachedInputTokens,
+        int $outputTokens,
+        int $cacheWriteTokens = 0,
+        int $cacheWrite12hTokens = 0,
+        int $reasoningOutputTokens = 0,
+    ): array {
         $prices = $this->getPriceInfo($model)['prices'];
         if ($prices === null) {
-            return [null, null, null];
+            return array_fill_keys(self::COST_CATEGORIES, null);
         }
 
         $inputTokens = max(0, $inputTokens);
@@ -115,16 +156,17 @@ final class CostEstimator
         $cacheWrite12hTokens = max(0, min($cacheWrite12hTokens, $cacheWriteTokens));
         $cacheWrite30mTokens = $cacheWriteTokens - $cacheWrite12hTokens;
         $regularInputTokens = $inputTokens - $cachedInputTokens - $cacheWriteTokens;
+        $reasoningOutputTokens = max(0, min($reasoningOutputTokens, $outputTokens));
         $cachedInputPrice = $prices['cachedInput'] ?? $prices['input'];
 
-        // Price writes instead of regular input; no double billing.
-        $inputCostUsd = (
-            ($regularInputTokens + 1.25 * $cacheWrite30mTokens + 2.5 * $cacheWrite12hTokens) * $prices['input']
-            + $cachedInputTokens * $cachedInputPrice
-        ) / 1_000_000;
-        $outputCostUsd = ($outputTokens * $prices['output']) / 1_000_000;
-
-        return [$inputCostUsd, $outputCostUsd, $inputCostUsd + $outputCostUsd];
+        return [
+            'uncachedInput' => $regularInputTokens * $prices['input'] / 1_000_000,
+            'cachedInput' => $cachedInputTokens * $cachedInputPrice / 1_000_000,
+            'cacheWrite30m' => 1.25 * $cacheWrite30mTokens * $prices['input'] / 1_000_000,
+            'cacheWrite12h' => 2.5 * $cacheWrite12hTokens * $prices['input'] / 1_000_000,
+            'output' => ($outputTokens - $reasoningOutputTokens) * $prices['output'] / 1_000_000,
+            'reasoning' => $reasoningOutputTokens * $prices['output'] / 1_000_000,
+        ];
     }
 
     /**
