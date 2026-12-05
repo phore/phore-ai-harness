@@ -302,6 +302,29 @@ final class DebugLoggingTest extends TestCase
             self::assertCount(1, $failures);
             self::assertSame('edit_2', $failures[0]->context['call_id']);
         }
+
+        // Output-Limit: auch formal gültige Calls aus der abgebrochenen Response verwerfen.
+        foreach ([null, new RecordingDebugLogger()] as $logger) {
+            $values = [];
+            $ai = (new PhoreAi($this->client('output-limit')))
+                ->withLogger($logger)
+                ->withResponseOptions(maxOutputTokens: 128)
+                ->withMaxCallbackRounds(2)
+                ->with(new CallbackTool(static function (int $value) use (&$values): int {
+                    $values[] = $value;
+                    return $value;
+                }, name: 'sample'));
+            self::assertSame('Task report', $ai->runTask()->summary);
+            self::assertSame([1, 2], $values);
+            self::assertSame('r_2', $ai->getLastResponseId());
+            if ($logger !== null) {
+                self::assertSame(5, $logger->stats()->requests);
+                self::assertSame(2, $logger->stats()->tool_calls);
+                self::assertSame(2, $logger->stats()->retries);
+                self::assertSame(2, $logger->stats()->errors);
+                self::assertSame(60, $logger->stats()->tokens_total);
+            }
+        }
     }
 
     public function testContextRewindIsOptInAndTaskOnly(): void
@@ -626,6 +649,33 @@ final class DebugLoggingTest extends TestCase
         self::assertSame(1, $logger->stats()->requests);
         self::assertSame(0, $logger->stats()->retries);
         self::assertSame('failed', $logger->stats()->status);
+
+        // Nur der Output-Limit-Abbruch ist retrybar; keine Endlosschleife bei zu kleinem Budget.
+        foreach (['output-limit-exhausted' => 3, 'output-limit-filter' => 1] as $scenario => $requests) {
+            $logger = new RecordingDebugLogger();
+            $calls = 0;
+            $ai = (new PhoreAi($this->client($scenario)))
+                ->withLogger($logger)
+                ->withResponseOptions(maxOutputTokens: 128)
+                ->with(new CallbackTool(static function (int $value) use (&$calls): int {
+                    $calls++;
+                    return $value;
+                }, name: 'sample'));
+            try {
+                $ai->runTask();
+                self::fail('Expected response failure: ' . $scenario);
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString(
+                    $scenario === 'output-limit-exhausted' ? 'max_output_tokens after 2 retries' : 'content_filter',
+                    $error->getMessage(),
+                );
+            }
+            self::assertSame(0, $calls);
+            self::assertNull($ai->getLastResponseId());
+            self::assertSame($requests, $logger->stats()->requests);
+            self::assertSame($requests - 1, $logger->stats()->retries);
+            self::assertSame('failed', $logger->stats()->status);
+        }
     }
 
     public function testStructAndArrayFunctionsEmitOneSummaryAfterHydration(): void

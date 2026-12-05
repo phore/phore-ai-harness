@@ -47,6 +47,8 @@ final class PhoreAi
     /** @deprecated Use an explicit max_callback_rounds option instead; retained for source compatibility. */
     public const MAX_CALLBACK_ROUNDS = 5;
 
+    private const MAX_OUTPUT_TOKEN_RETRIES = 2;
+
     private OpenAiClient $openAiClient;
     /** @var list<array{name:string, initialLoad:bool}> */
     private array $skillCatalog = [];
@@ -362,13 +364,14 @@ final class PhoreAi
             $canBatch = count($callbackTools) > count($singleCallNames);
             $batchInstructions = $canBatch
                 ? 'Plan tool calls before executing them. '
-                    . 'Maximize batching of tool calls, including repeated calls to the same tool and write operations. '
-                    . 'Use separate model rounds only when arguments depend on previous tool results '
-                    . 'or a tool must be called alone. '
+                    . 'Batch independent tool calls, including repeated calls to the same tool, and related edits. '
+                    . 'Use separate model rounds when arguments depend on previous results or a tool must be called alone. '
                     . 'PHP executes callbacks sequentially in the order returned; order calls according to their side effects. '
                     . 'After a reported error, remaining calls in the batch are skipped. '
                     . 'Inspect all results, preserve successful work and retry only what remains.'
                 : 'Call one tool at a time.';
+            $batchInstructions .= ' Edit one file per response by default; batch across files only for small changes.'
+                . ' Keep writes within the output budget; split large edits across responses.';
             if ($canBatch && $singleCallNames !== []) {
                 $batchInstructions .= ' Call these tools alone in a separate response: '
                     . implode(', ', $singleCallNames) . '.';
@@ -835,14 +838,77 @@ final class PhoreAi
             $request = $request->withCompactionThreshold($threshold);
         }
 
+        // Nur lokale Callbacks sind vor einem vollständigen Model-Result garantiert noch nicht ausgeführt.
+        // Hosted Tools könnten bereits serverseitige Aktionen durchgeführt haben.
+        $canRetryOutputLimit = $completion !== null && array_all(
+            $request->tools ?? [],
+            static fn (array $tool): bool => ($tool['type'] ?? null) === 'function',
+        );
+
         // Der Ausgangsrequest behält alle aktiven Tools für Callback-Runden.
         [$request, $toolDefinitionHashes] = $request->withConversationTools($this->lastToolDefinitionHashes);
 
+        $retryInstructions = null;
+        for ($attempt = 0; ; $attempt++) {
+            if ($attempt > 0) {
+                $completion?->checkActive();
+                if ($context !== null) {
+                    $context->retries++;
+                }
+            }
+
+            $response = $this->sendRequestOnce($request, $context, $stream, $completion, $canRetryOutputLimit);
+            if (!$canRetryOutputLimit || !self::isOutputTokenLimit($response->body)) {
+                $this->assertCompletedResponse($response);
+                $this->lastToolDefinitionHashes = $toolDefinitionHashes;
+                return $response;
+            }
+
+            // Auf demselben Parent und mit denselben Inputs erneut generieren; weder
+            // abgeschnittene Argumente ausführen noch erfolgreiche Callbacks wiederholen.
+            if ($attempt >= self::MAX_OUTPUT_TOKEN_RETRIES) {
+                throw new TaskCompletionException(
+                    'Task response ' . ($response->getId() ?? '(unknown ID)')
+                    . ' hit max_output_tokens after ' . self::MAX_OUTPUT_TOKEN_RETRIES
+                    . ' retries. No callbacks from the incomplete responses were executed.',
+                );
+            }
+
+            $context?->error(
+                new \RuntimeException('Provider response hit max_output_tokens.'),
+                [
+                    'reason' => 'max_output_tokens',
+                    'response_id' => $response->getId(),
+                    'attempt' => $attempt + 1,
+                    'limit' => self::MAX_OUTPUT_TOKEN_RETRIES,
+                ],
+                'Output token limit reached; retrying the model request without executing incomplete calls.',
+            );
+            $retryInstructions ??= Toolkit::appendInstructions(
+                $request->instructions,
+                'The previous response hit the output token limit; none of its callbacks ran. '
+                . 'Use a smaller next batch or a concise final response. Split large edits across responses.',
+            );
+            $request = $request->withInstructions($retryInstructions);
+        }
+    }
+
+    private static function isOutputTokenLimit(array $body): bool
+    {
+        return ($body['status'] ?? null) === 'incomplete'
+            && !isset($body['error'])
+            && ($body['incomplete_details']['reason'] ?? null) === 'max_output_tokens';
+    }
+
+    private function sendRequestOnce(
+        AiRequest $request,
+        ?RunContext $context,
+        bool $stream,
+        ?TaskCompletion $completion,
+        bool $canRetryOutputLimit,
+    ): AiResponse {
         if ($context === null) {
-            $response = $this->openAiClient->createResponse($request);
-            $this->assertCompletedResponse($response);
-            $this->lastToolDefinitionHashes = $toolDefinitionHashes;
-            return $response;
+            return $this->openAiClient->createResponse($request);
         }
         // Image generation has no compatible text streaming contract.
         $stream = $stream && !$this->hasTool(ImageGenerationTool::class);
@@ -851,13 +917,18 @@ final class PhoreAi
         $started = hrtime(true);
         try {
             $response = $stream
-                ? $this->openAiClient->streamResponse($request, static function (array $event) use ($context, $completion): void {
+                ? $this->openAiClient->streamResponse($request, static function (array $event) use ($context, $completion, $canRetryOutputLimit): void {
                     // Task-Modus meldet vollständige Zwischenantworten phasenbezogen, nicht doppelt als Delta.
                     if ($completion === null && ($event['type'] ?? null) === 'response.output_text.delta'
                         && is_string($event['delta'] ?? null)) {
                         $context->text($event['delta']);
                     }
                     $type = $event['type'] ?? null;
+                    if ($type === 'response.incomplete' && $canRetryOutputLimit
+                        && is_array($event['response'] ?? null) && self::isOutputTokenLimit($event['response'])) {
+                        // Terminalen Body inkl. Usage übernehmen; sendRequest entscheidet über den Retry.
+                        return;
+                    }
                     if (in_array($type, ['response.failed', 'response.incomplete', 'error'], true)) {
                         // Nur kurze Statuskennungen übernehmen, keine rohen API-Meldungen oder Request-Daten.
                         $details = [$type];
@@ -876,8 +947,6 @@ final class PhoreAi
                 })
                 : $this->openAiClient->createResponse($request);
             $context->addResponse($response);
-            $this->assertCompletedResponse($response);
-            $this->lastToolDefinitionHashes = $toolDefinitionHashes;
             return $response;
         } finally {
             $context->durationApi += (hrtime(true) - $started) / 1e9;

@@ -182,6 +182,8 @@ No ripgrep, fd or new runtime dependency is required.
 All path-based model tools accept one `fileSystemId` and an ordered array.
 `filesystem_list_systems` already returns all registered filesystems and
 needs no batch parameter. Group requests whose inputs are known in advance.
+For edits, default to one file per response; batch across files only for
+small changes.
 
 | Tool | Fields of each `requests` entry (defaults) |
 | --- | --- |
