@@ -165,16 +165,17 @@ final class AiRequest
     }
 
     /**
-     * Build the wire request with append-only function declarations and the
-     * currently permitted tool names. Do not mutate the source request used
-     * to construct subsequent callback rounds.
+     * Build the wire request with current tool declarations and permitted names.
+     * Each allowed_tools selector resolves against the request-level tools array.
+     * Keep the source request unchanged for subsequent callback rounds.
      *
      * @internal
      * @param array<string, string>|null $known Definition hashes at the parent
      *     cursor; null means that its tool history is unknown.
+     *     Fingerprints never replace request-level tool declarations.
      * @return array{self, array<string, string>|null}
      * @throws InvalidArgumentException For unsupported models; GPT-5.4 or newer is required.
-     * @see https://developers.openai.com/api/docs/guides/tools-tool-search
+     * @see https://developers.openai.com/api/docs/guides/function-calling
      * @see https://developers.openai.com/api/docs/guides/keep-prefix-unchanged
      */
     public function withConversationTools(?array $known): array
@@ -190,12 +191,10 @@ final class AiRequest
         }
 
         $registered = $known ?? [];
-        $additional = [];
-        $requestTools = [];
         $allowed = [];
 
-        // Nur Function-Tools persistieren; Hosted Tools behalten ihre
-        // Request-Konfiguration (z. B. Verbindungen und Ressourcen).
+        // Selektoren und vollständige Definitionen stammen aus derselben
+        // aktiven Tool-Liste. Die Fingerprints bleiben Teil des Cursor-State.
         foreach ($this->tools ?? [] as $tool) {
             $type = $tool['type'];
             $selector = ['type' => $type];
@@ -206,36 +205,17 @@ final class AiRequest
             }
             $allowed[Toolkit::jsonEncode($selector)] = $selector;
 
-            if ($type !== 'function') {
-                $requestTools[] = $tool;
-                continue;
-            }
-
-            $key = 'function:' . $tool['name'];
-            $hash = hash('sha256', Toolkit::jsonEncode($tool));
-            if (($registered[$key] ?? null) !== $hash) {
-                $additional[] = $tool;
-                $registered[$key] = $hash;
+            if ($type === 'function') {
+                $registered['function:' . $tool['name']] = hash('sha256', Toolkit::jsonEncode($tool));
             }
         }
 
-        if ($known === [] && $additional === []) {
+        if ($known === [] && $registered === []) {
             return [$this, $known];
         }
 
-        // Neue Definitionen vor dem aktuellen Input einfügen. Die History
-        // enthält auch frühere, inzwischen deaktivierte Tools.
-        $input = $this->input;
-        if ($additional !== []) {
-            if (is_string($input)) {
-                $input = $input === '' ? [] : [['role' => 'user', 'content' => $input]];
-            }
-            array_unshift($input, [
-                'type' => 'additional_tools',
-                'role' => 'developer',
-                'tools' => $additional,
-            ]);
-        }
+        // Auch bei einem unbekannten Parent oder deaktivierten früheren
+        // Tools die Auswahl explizit auf die aktuelle Liste begrenzen.
 
         $choice = $this->toolChoice;
         if ($choice === null || $choice === 'auto' || $choice === 'required') {
@@ -247,11 +227,7 @@ final class AiRequest
         }
 
         return [
-            clone($this, [
-                'input' => $input,
-                'tools' => $requestTools === [] ? null : $requestTools,
-                'toolChoice' => $choice,
-            ]),
+            clone($this, ['toolChoice' => $choice]),
             $registered === [] ? $known : $registered,
         ];
     }

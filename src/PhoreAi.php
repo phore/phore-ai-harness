@@ -61,7 +61,7 @@ final class PhoreAi
     private static ?int $defaultCompactionThreshold = null;
     private int|null|false $compactionThreshold = false;
 
-    public function __construct(OpenAiClient|string|null $client = null, private string $model = 'gpt-5.4-mini', private ?LoggerInterface $logger = null)
+    public function __construct(OpenAiClient|string|null $client = null, private string $model = 'gpt-6.2-sol', private ?LoggerInterface $logger = null)
     {
         $client ??= 'openai:';
 
@@ -598,7 +598,7 @@ final class PhoreAi
             if ($completion?->requiresSingleCallMode()) {
                 $request = $request->withExtraBody(['parallel_tool_calls' => false]);
             }
-            // Die aktive Konfiguration bleibt erhalten; sendRequest() überträgt nur neue Tool-Definitionen.
+            // Die aktive Tool-Konfiguration bleibt auch im Folge-Request vollständig erhalten.
             $nextRequest = $request->withFollowUp($outputs, $responseId);
             if ($completion?->runtime !== null) {
                 $nextRequest = $completion->runtime->afterCallbacks($nextRequest, $context);

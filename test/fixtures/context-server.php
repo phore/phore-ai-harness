@@ -9,11 +9,32 @@ $input = $request['input'] ?? [];
 $followUp = is_array($input) && ($input[0]['type'] ?? null) === 'function_call_output';
 $lastCall = $followUp ? $input[0]['call_id'] : null;
 $toolOutput = $followUp ? json_decode($input[0]['output'], true) : null;
-$tools = array_column($request['tools'] ?? [], null, 'name');
-// Der Fixture nutzt die erlaubten Namen auch für zuvor deklarierte Tools.
+$definitions = $request['tools'] ?? [];
+$tools = array_column($definitions, null, 'name');
 $choice = $request['tool_choice'] ?? null;
+
+// Regression contract: the harness declares active tools only at request level.
+if (is_array($input) && in_array('additional_tools', array_column($input, 'type'), true)) {
+    http_response_code(400);
+    header('Content-Type: application/json');
+    echo '{"error":{"message":"Unexpected additional_tools in harness request"}}';
+    return;
+}
 if (is_array($choice) && ($choice['type'] ?? null) === 'allowed_tools') {
-    $tools = array_column($choice['tools'], null, 'name');
+    foreach ($choice['tools'] as $selector) {
+        $matches = array_filter($definitions, static fn (array $definition): bool =>
+            array_all($selector, static fn (mixed $value, string $key): bool =>
+                ($definition[$key] ?? null) === $value));
+        if ($matches === []) {
+            http_response_code(400);
+            header('Content-Type: application/json');
+            echo json_encode(['error' => [
+                'message' => 'Tool choice ' . ($selector['name'] ?? $selector['type']) . ' not found in tools parameter.',
+            ]]);
+            return;
+        }
+    }
+    $tools = array_intersect_key($tools, array_column($choice['tools'], null, 'name'));
 } elseif ($choice === 'none') {
     $tools = [];
 }
