@@ -127,7 +127,7 @@ final class AiContextTest extends TestCase
 
         self::assertSame('ready', $context->text('Read the current drafts.'));
         $request = $this->lastRequest();
-        $names = array_column($request['input'][0]['tools'], 'name');
+        $names = array_column($request['tools'], 'name');
         self::assertSame(1, count(array_keys($names, 'text_edit_read', true)));
         self::assertSame(1, count(array_keys($names, 'text_edit_apply', true)));
         self::assertStringContainsString('Original introduction', json_encode($request['input']));
@@ -604,7 +604,7 @@ final class AiContextTest extends TestCase
         self::assertSame('gpt-5.4-nano', $this->lastRequest()['model']);
         self::assertSame($parent, $this->lastRequest()['previous_response_id']);
         $context->text('Default model');
-        self::assertSame('gpt-5.4-mini', $this->lastRequest()['model']);
+        self::assertSame('gpt-6.2-sol', $this->lastRequest()['model']);
 
         // Ein nicht unterstütztes Modell darf keinen weiteren Request auslösen.
         $parent = $context->getResponseId();
@@ -679,8 +679,8 @@ final class AiContextTest extends TestCase
         ];
         $context = $this->context('ask', $setup);
         $context->text(['First task.', new AiInstruction('Only the first operation marker.')]);
-        self::assertSame('developer', $requests[0]['input'][1]['role']);
-        self::assertSame('Persistent application rule marker.', $requests[0]['input'][1]['content'][0]['text']);
+        self::assertSame('developer', $requests[0]['input'][0]['role']);
+        self::assertSame('Persistent application rule marker.', $requests[0]['input'][0]['content'][0]['text']);
         self::assertSame("Prepared operation rule marker.\n\nOnly the first operation marker.", $requests[0]['instructions']);
 
         // Die Callback-Fortsetzung sendet nur das Ergebnis, aber dieselben lokalen Regeln.
@@ -690,7 +690,7 @@ final class AiContextTest extends TestCase
         self::assertSame($requests[0]['instructions'], $followUp['instructions']);
         self::assertStringNotContainsString('Persistent application rule marker.', json_encode($followUp));
         self::assertContains('ask_user_question', array_column($followUp['tool_choice']['tools'], 'name'));
-        self::assertArrayNotHasKey('tools', $followUp);
+        self::assertSame($requests[0]['tools'], $followUp['tools']);
 
         $context->struct('Second operation.', ContextValue::class);
         self::assertStringContainsString('Prepared operation rule marker.', $requests[1]['instructions']);
@@ -718,8 +718,8 @@ final class AiContextTest extends TestCase
             'ask_user_question',
         )]);
         $context->text('First task.');
-        self::assertSame('developer', $requests[0]['input'][1]['role']);
-        self::assertSame(DefaultDeveloperPrompt::TEXT, $requests[0]['input'][1]['content'][0]['text']);
+        self::assertSame('developer', $requests[0]['input'][0]['role']);
+        self::assertSame(DefaultDeveloperPrompt::TEXT, $requests[0]['input'][0]['content'][0]['text']);
         self::assertArrayNotHasKey('instructions', $requests[0]);
         self::assertNotContains('developer', array_column($this->lastRequest()['input'], 'role'));
         self::assertArrayNotHasKey('instructions', $this->lastRequest());
@@ -757,11 +757,11 @@ final class AiContextTest extends TestCase
             $context->setCheckpoint('empty');
             $context->text('First task.');
             $first = $this->lastRequest();
-            self::assertSame(['developer', 'developer', 'user'], array_column($first['input'], 'role'));
-            self::assertSame('additional_tools', $first['input'][0]['type']);
-            self::assertStringContainsString('alpha: Alpha metadata', json_encode($first['input'][1]));
-            self::assertStringNotContainsString('# Alpha body marker', json_encode($first['input'][1]));
-            self::assertStringContainsString('# Alpha body marker', json_encode($first['input'][2]));
+            self::assertSame(['developer', 'user'], array_column($first['input'], 'role'));
+            self::assertSame(['skill_list', 'skill_load', 'skill_read'], array_column($first['tools'], 'name'));
+            self::assertStringContainsString('alpha: Alpha metadata', json_encode($first['input'][0]));
+            self::assertStringNotContainsString('# Alpha body marker', json_encode($first['input'][0]));
+            self::assertStringContainsString('# Alpha body marker', json_encode($first['input'][1]));
             self::assertSame(1, substr_count(json_encode($first['input']), '# Alpha body marker'));
             self::assertArrayNotHasKey('instructions', $first);
             self::assertSame(['skill_list', 'skill_load', 'skill_read'], array_column($first['tool_choice']['tools'], 'name'));
@@ -777,7 +777,7 @@ final class AiContextTest extends TestCase
             self::assertStringNotContainsString('# Alpha body marker', json_encode($second));
             self::assertStringNotContainsString('alpha: Alpha metadata', json_encode($second['input']));
             self::assertSame($first['tool_choice'], $second['tool_choice']);
-            self::assertArrayNotHasKey('tools', $second);
+            self::assertSame($first['tools'], $second['tools']);
 
             mkdir($directory . '/beta', 0700);
             file_put_contents($directory . '/beta/SKILL.md',
@@ -785,11 +785,11 @@ final class AiContextTest extends TestCase
             $skills->add($directory . '/beta', ['initialLoad' => true, 'allowExec' => true]);
             $context->text('Use the extended catalog.');
             $updated = $this->lastRequest();
-            self::assertSame(['developer', 'developer', 'user'], array_column($updated['input'], 'role'));
-            self::assertSame('additional_tools', $updated['input'][0]['type']);
-            self::assertSame(['skill_exec'], array_column($updated['input'][0]['tools'], 'name'));
-            self::assertStringContainsString('alpha: Alpha metadata', json_encode($updated['input'][1]));
-            self::assertStringContainsString('beta: Beta metadata', json_encode($updated['input'][1]));
+            self::assertSame(['developer', 'user'], array_column($updated['input'], 'role'));
+            self::assertContains('skill_exec', array_column($updated['tools'], 'name'));
+            self::assertCount(4, $updated['tools']);
+            self::assertStringContainsString('alpha: Alpha metadata', json_encode($updated['input'][0]));
+            self::assertStringContainsString('beta: Beta metadata', json_encode($updated['input'][0]));
             self::assertContains('skill_exec', array_column($updated['tool_choice']['tools'], 'name'));
             self::assertStringNotContainsString('# Alpha body marker', json_encode($updated));
             self::assertStringNotContainsString('# Beta body marker', json_encode($updated));
@@ -806,15 +806,15 @@ final class AiContextTest extends TestCase
             $restored->text('Continue restored state.');
             self::assertSame(['user'], array_column($this->lastRequest()['input'], 'role'));
             $restored->rollback('alpha')->text('Branch from the earlier catalog.');
-            self::assertSame(['skill_exec'], array_column($this->lastRequest()['input'][0]['tools'], 'name'));
-            self::assertStringContainsString('beta: Beta metadata', json_encode($this->lastRequest()['input'][1]));
+            self::assertSame($updated['tools'], $this->lastRequest()['tools']);
+            self::assertStringContainsString('beta: Beta metadata', json_encode($this->lastRequest()['input'][0]));
             self::assertStringNotContainsString('# Beta body marker', json_encode($this->lastRequest()));
 
-            // Raw-Resume deklariert nur die Tools erneut, nicht den Katalog.
+            // Raw-Resume sendet wie jeder Request alle aktiven Tools, nicht den Katalog.
             $resumed = $this->context()->addToolSet($skills)->resumeFromResponseId($context->getResponseId());
             $resumed->text('Resume matching setup.');
-            self::assertSame(['developer', 'user'], array_column($this->lastRequest()['input'], 'role'));
-            self::assertSame('additional_tools', $this->lastRequest()['input'][0]['type']);
+            self::assertSame(['user'], array_column($this->lastRequest()['input'], 'role'));
+            self::assertSame($updated['tools'], $this->lastRequest()['tools']);
             $fork = clone $context;
             $fork->text('Fork matching setup.');
             self::assertSame(['user'], array_column($this->lastRequest()['input'], 'role'));
@@ -822,9 +822,10 @@ final class AiContextTest extends TestCase
             $context->rollback('empty')->text('Start another root.');
             $root = $this->lastRequest();
             self::assertArrayNotHasKey('previous_response_id', $root);
-            self::assertSame(['developer', 'developer', 'user'], array_column($root['input'], 'role'));
-            self::assertSame(1, substr_count(json_encode($root['input'][2]), '# Alpha body marker'));
-            self::assertSame(1, substr_count(json_encode($root['input'][2]), '# Beta body marker'));
+            self::assertSame(['developer', 'user'], array_column($root['input'], 'role'));
+            self::assertSame($updated['tools'], $root['tools']);
+            self::assertSame(1, substr_count(json_encode($root['input'][1]), '# Alpha body marker'));
+            self::assertSame(1, substr_count(json_encode($root['input'][1]), '# Beta body marker'));
         } finally {
             foreach (['alpha', 'beta'] as $name) {
                 if (is_dir($directory . '/' . $name)) {
@@ -859,7 +860,7 @@ final class AiContextTest extends TestCase
         self::assertContains('web_search_preview', array_column($second['tools'] ?? [], 'type'));
     }
 
-    public function testFunctionDefinitionsAreSentOnceAcrossCallbackRoundsAndOperations(): void
+    public function testFunctionDefinitionsAreSentInEveryCallbackRoundAndOperation(): void
     {
         $requests = [];
         $context = new AiContext(
@@ -876,12 +877,11 @@ final class AiContextTest extends TestCase
             options: ['client' => $this->client('ask'), 'model' => 'gpt-6.2-sol'],
         );
 
-        $context->text('First operation.');
+        self::assertSame('ready', $context->text('First operation.'));
         $root = $requests[0];
-        self::assertSame('additional_tools', $root['input'][0]['type']);
-        self::assertSame('developer', $root['input'][0]['role']);
-        self::assertSame(['ask_user_question'], array_column($root['input'][0]['tools'], 'name'));
-        self::assertSame(['web_search_preview'], array_column($root['tools'], 'type'));
+        self::assertNotContains('additional_tools', array_column($root['input'], 'type'));
+        self::assertSame(['ask_user_question'], array_column($root['tools'], 'name'));
+        self::assertSame(['function', 'web_search_preview'], array_column($root['tools'], 'type'));
 
         $followUp = $this->lastRequest();
         self::assertSame(['function_call_output'], array_column($followUp['input'], 'type'));
@@ -890,11 +890,14 @@ final class AiContextTest extends TestCase
         self::assertSame(['ask_user_question'], array_column($followUp['tool_choice']['tools'], 'name'));
 
         $parent = $context->getResponseId();
-        $context->text('Second operation.');
+        self::assertSame('ready', $context->text('Second operation.'));
+        self::assertCount(2, $requests);
         self::assertSame($parent, $requests[1]['previous_response_id']);
         self::assertNotContains('additional_tools', array_column($requests[1]['input'], 'type'));
+        self::assertSame($root['tools'], $requests[1]['tools']);
         self::assertSame($root['tool_choice'], $requests[1]['tool_choice']);
         self::assertSame(['function_call_output'], array_column($this->lastRequest()['input'], 'type'));
+        self::assertSame($root['tools'], $this->lastRequest()['tools']);
     }
 
     public function testToolDefinitionsFollowCheckpointImportAndOperationScope(): void
@@ -906,36 +909,38 @@ final class AiContextTest extends TestCase
         $context = new AiContext(prompts: [$stable], options: $options);
 
         $context->setCheckpoint('empty')->text(['Start.', $initial]);
-        self::assertSame(['stable', 'temporary'], array_column($this->lastRequest()['input'][0]['tools'], 'name'));
-        self::assertArrayNotHasKey('tools', $this->lastRequest());
+        $initialTools = $this->lastRequest()['tools'];
+        self::assertSame(['stable', 'temporary'], array_column($initialTools, 'name'));
         $context->setCheckpoint('registered');
 
         $context->text('Only the prepared tool.');
-        self::assertNotContains('additional_tools', array_column($this->lastRequest()['input'], 'type'));
+        self::assertSame([$initialTools[0]], $this->lastRequest()['tools']);
         self::assertSame([['type' => 'function', 'name' => 'stable']], $this->lastRequest()['tool_choice']['tools']);
 
         $context->text(['Use the unchanged tool again.', $initial]);
-        self::assertNotContains('additional_tools', array_column($this->lastRequest()['input'], 'type'));
+        self::assertSame($initialTools, $this->lastRequest()['tools']);
         $context->text(['Use the revised tool.', $changed]);
-        self::assertSame(['temporary'], array_column($this->lastRequest()['input'][0]['tools'], 'name'));
-        self::assertStringStartsWith('Changed.', $this->lastRequest()['input'][0]['tools'][0]['description']);
+        $changedTools = $this->lastRequest()['tools'];
+        self::assertSame(['stable', 'temporary'], array_column($changedTools, 'name'));
+        self::assertStringStartsWith('Changed.', $changedTools[1]['description']);
+        self::assertSame($initialTools[0], $changedTools[0]);
 
         $restored = (new AiContext(prompts: [$stable], options: $options))->importState($context->exportState());
         $restored->text(['Resume updated tool.', $changed]);
-        self::assertNotContains('additional_tools', array_column($this->lastRequest()['input'], 'type'));
+        self::assertSame($changedTools, $this->lastRequest()['tools']);
         $restored->rollback('registered')->text(['Branch with revised tool.', $changed]);
-        self::assertSame(['temporary'], array_column($this->lastRequest()['input'][0]['tools'], 'name'));
+        self::assertSame($changedTools, $this->lastRequest()['tools']);
         $restored->rollback('empty')->text('New root.');
-        self::assertSame(['stable'], array_column($this->lastRequest()['input'][0]['tools'], 'name'));
+        self::assertSame([$initialTools[0]], $this->lastRequest()['tools']);
         self::assertArrayNotHasKey('previous_response_id', $this->lastRequest());
 
-        // Bei einer nackten Response-ID muss die Registrierung einmal erneuert werden.
+        // Auch eine nackte Response-ID verwendet immer die aktuellen Definitionen.
         $resumed = (new AiContext(prompts: [$stable], options: $options))->resumeFromResponseId($context->getResponseId());
         $resumed->text('Resume without state.');
-        self::assertSame(['stable'], array_column($this->lastRequest()['input'][0]['tools'], 'name'));
+        self::assertSame([$initialTools[0]], $this->lastRequest()['tools']);
         self::assertSame([['type' => 'function', 'name' => 'stable']], $this->lastRequest()['tool_choice']['tools']);
         $resumed->text('Continue.');
-        self::assertNotContains('additional_tools', array_column($this->lastRequest()['input'], 'type'));
+        self::assertSame([$initialTools[0]], $this->lastRequest()['tools']);
     }
 
     public function testRemovedOperationToolsAreDisabledAndFailedRequestsDoNotAdvanceDefinitions(): void
@@ -952,11 +957,12 @@ final class AiContextTest extends TestCase
         }
 
         $context->text(['Register after failure.', $tool]);
-        self::assertSame(['temporary'], array_column($this->lastRequest()['input'][0]['tools'], 'name'));
+        self::assertSame(['temporary'], array_column($this->lastRequest()['tools'], 'name'));
         $context->text('No tools now.');
         self::assertSame('none', $this->lastRequest()['tool_choice']);
         self::assertArrayNotHasKey('tools', $this->lastRequest());
         $context->text(['Reuse the declared tool.', $tool]);
+        self::assertSame(['temporary'], array_column($this->lastRequest()['tools'], 'name'));
         self::assertNotContains('additional_tools', array_column($this->lastRequest()['input'], 'type'));
         self::assertSame([['type' => 'function', 'name' => 'temporary']], $this->lastRequest()['tool_choice']['tools']);
     }
@@ -1045,8 +1051,8 @@ final class AiContextTest extends TestCase
         self::assertSame('ONE TWO', phore_ai_text('Correct both.', ['ai_context' => $context, 'input' => 'one two']));
         self::assertNotNull($context->getResponseId());
         self::assertStringNotContainsString('one two', json_encode($this->lastRequest()['input']));
-        $schema = $requests[0]['input'][0]['tools'][0]['parameters'];
-        self::assertArrayNotHasKey('tools', $this->lastRequest());
+        $schema = $requests[0]['tools'][0]['parameters'];
+        self::assertSame($requests[0]['tools'], $this->lastRequest()['tools']);
         self::assertSame('array', $schema['properties']['edits']['type']);
         self::assertStringContainsString('"search"', json_encode($schema));
         self::assertStringContainsString('"replacement"', json_encode($schema));

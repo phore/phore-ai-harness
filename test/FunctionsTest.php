@@ -94,18 +94,17 @@ final class FunctionsTest extends TestCase
         } catch (AiRequestException) {
             $request = get_last_ai_request();
             self::assertNotNull($request);
-            self::assertNull($request->tools);
-            self::assertSame('additional_tools', $request->input[0]['type']);
-            self::assertCount(1, $request->input[0]['tools']);
-            self::assertSame('write_files', $request->input[0]['tools'][0]['name']);
-            $parameters = json_encode($request->input[0]['tools'][0]['parameters'], JSON_THROW_ON_ERROR);
+            self::assertNotContains('additional_tools', array_column($request->input, 'type'));
+            self::assertCount(1, $request->tools);
+            self::assertSame('write_files', $request->tools[0]['name']);
+            $parameters = json_encode($request->tools[0]['parameters'], JSON_THROW_ON_ERROR);
             self::assertStringContainsString('"files"', $parameters);
             self::assertStringContainsString('"search"', $parameters);
             self::assertStringContainsString('"replacement"', $parameters);
-            self::assertSame('input_text', $request->input[1]['content'][2]['type'] ?? null);
-            self::assertStringContainsString('First original', $request->input[1]['content'][3]['text'] ?? '');
-            self::assertSame('input_text', $request->input[1]['content'][4]['type'] ?? null);
-            self::assertStringContainsString('Second original', $request->input[1]['content'][5]['text'] ?? '');
+            self::assertSame('input_text', $request->input[0]['content'][2]['type'] ?? null);
+            self::assertStringContainsString('First original', $request->input[0]['content'][3]['text'] ?? '');
+            self::assertSame('input_text', $request->input[0]['content'][4]['type'] ?? null);
+            self::assertStringContainsString('Second original', $request->input[0]['content'][5]['text'] ?? '');
             self::assertStringNotContainsString('get_file_content', $request->instructions ?? '');
             self::assertStringContainsString('targetFileN aliases', $request->instructions ?? '');
         } finally {
@@ -131,8 +130,8 @@ final class FunctionsTest extends TestCase
         } catch (AiRequestException) {
             $request = get_last_ai_request();
             self::assertNotNull($request);
-            self::assertSame('input_text', $request->input[1]['content'][2]['type'] ?? null);
-            self::assertSame('File: ' . basename($fileName) . "\n\n", $request->input[1]['content'][3]['text'] ?? null);
+            self::assertSame('input_text', $request->input[0]['content'][2]['type'] ?? null);
+            self::assertSame('File: ' . basename($fileName) . "\n\n", $request->input[0]['content'][3]['text'] ?? null);
             self::assertFileDoesNotExist($fileName);
         }
     }

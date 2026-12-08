@@ -19,7 +19,7 @@ shown once here, directly on the call:
 ```php
 echo phore_ai_text('Write a four-line poem about a rainy autumn morning.', [
     'client' => null,
-    'model' => 'gpt-5.4-mini',
+    'model' => 'gpt-6.2-sol',
     'reasoning' => ['effort' => 'medium'],
     'timeout' => 120,
     'connect_timeout' => 10,
@@ -397,9 +397,9 @@ clears checkpoints and queued source prompts, and does not validate the
 setup hash. The existing developer history is reused, so prepared developer
 rules and the skill catalog must match the resumed conversation. Use
 export/import for checkpoint persistence, setup validation and the applied
-catalog and function definition fingerprints. A bare response ID redeclares
-active function definitions once; a state export avoids
-that repeat. The rebuilt setup must still match the exported setup.
+catalog and function definition fingerprints. Every request sends its active
+tool definitions, with or without exported state. The rebuilt setup must still
+match the exported setup.
 Only use IDs authorized by your application for the current user/scope.
 Provider retention and context limits still apply; reusing an ID does not
 guarantee cached input. The usage export includes `cachedInputTokens` for the
@@ -462,25 +462,32 @@ receives `DefaultDeveloperPrompt` once.
 
 ### Function tool definitions
 
-The harness requires GPT-5.4 or newer (default: `gpt-5.4-mini`). Unsupported
-models raise `InvalidArgumentException` before the provider request. Function
-schemas are appended via developer-role `additional_tools` input items only
-at first use or when a schema changes.
-Callback rounds and subsequent operations reuse the declarations through
-`previous_response_id`. `tool_choice` restricts callable tools to the current
+The harness requires GPT-5.4 or newer (default: `gpt-6.2-sol`). Unsupported
+models raise `InvalidArgumentException` before the provider request. Every
+request, including callback rounds and resumed operations, sends the complete
+active function schemas in top-level `tools`. The harness does not generate
+`additional_tools` items. `tool_choice` restricts callable tools to the current
 operation, including when a previously declared tool is no longer active.
 Local callback registration remains unchanged.
 
 Hosted tools retain request-level configuration, including MCP connections
-and resource-specific settings. See [OpenAI's append-only integration guide](https://developers.openai.com/api/docs/guides/keep-prefix-unchanged)
-and [additional tools](https://developers.openai.com/api/docs/guides/tools-tool-search#add-tools-at-a-specific-point-in-the-input).
+and resource-specific settings. Changing the tool set or a schema can change
+the cached prefix and invalidate prior reasoning. Unchanged tool definitions
+and order keep the prefix eligible for reuse. Existing conversations with
+historical `additional_tools` may need a fresh root if the provider rejects
+the new request format.
+
+To run the opt-in synthetic live API test, set `PHORE_AI_LIVE_TESTS=1` and
+`OPENAI_API_KEY`, then run
+`vendor/bin/phpunit --filter testLiveConversationToolsRoundTrip`.
+It verifies an actual local callback and its Responses API follow-up.
 
 Keep the initial developer messages, tool definitions and their order stable.
 Output-format and reasoning-setting changes can also change the provider's
 prefix; the generic Harness does not translate them into model-specific
 `configuration_update` items. A cache hit is not guaranteed. In GPT-6.2 and later,
 top-level `instructions` are uncached even when repeated. Chaining reduces
-repeated HTTP payloads, not the model's context or all input-token charges.
+repeated history payloads, not the model's context or all input-token charges.
 See OpenAI's [conversation state](https://developers.openai.com/api/docs/guides/conversation-state),
 [prefix guidance](https://developers.openai.com/api/docs/guides/keep-prefix-unchanged)
 and [prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching).
