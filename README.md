@@ -963,3 +963,13 @@ rules and `AiInstruction` for operation-scoped guidance; deprecated
 
 See `examples/10-ai-content.php`, `examples/11-front-matter.php`,
 `examples/12-content-query.php` and `docs/ai-content.md`.
+
+## Optional mailbox and CardDAV tools
+
+Register policy-scoped [Mailbox tools](src/Tools/Mailbox/README.md) for header
+search, paginated bodies, selected attachments and application-staged drafts.
+[CardDAV tools](src/Tools/CardDav/README.md) expose exact contact lookups and
+explicit field projections. Install integration dependencies in the consuming
+application; neither toolset connects or registers itself automatically.
+See [mailbox example](examples/18-mailbox-tools.php) and
+[CardDAV example](examples/19-carddav-tools.php).
