@@ -11,34 +11,14 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container:
-      image: php:8.5-cli
-
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install system dependencies
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates \
-            git \
-            unzip \
-            libyaml-dev \
-            libxml2-dev \
-            libonig-dev \
-            libzip-dev \
-            $PHPIZE_DEPS
-          pecl install yaml
-          docker-php-ext-enable yaml
-          docker-php-ext-install dom mbstring zip
-
-      - name: Install Composer
-        run: |
-          php -r "copy('https://getcomposer.org/installer', 'composer-setup.php');"
-          php composer-setup.php --install-dir=/usr/local/bin --filename=composer
-          php -r "unlink('composer-setup.php');"
-          composer --version
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: curl, yaml, dom, mbstring, zip
+          tools: composer:v2
+          coverage: none
 
       - name: Install dependencies and optional mailbox integration
         run: |

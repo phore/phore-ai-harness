@@ -60,8 +60,8 @@ final readonly class CardDavPolicy
             throw new InvalidArgumentException('CardDAV allowlists and fields must be lists.');
         }
         foreach ($allowedUids ?? [] as $uid) {
-            if (!is_string($uid) || $uid === '' || strlen($uid) > 2048
-                || preg_match('/[\x00-\x20\x7f]/', $uid)) {
+            if (!is_string($uid) || trim($uid) === '' || strlen($uid) > 2048
+                || preg_match('/[\x00-\x1f\x7f]/', $uid)) {
                 throw new InvalidArgumentException('CardDAV allowedUids contains an invalid UID.');
             }
         }

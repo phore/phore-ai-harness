@@ -49,6 +49,20 @@ final class CardDavToolSetTest extends TestCase
         self::assertSame(2, $calls);
     }
 
+    public function testTextualUidsRemainExactAndMayContainSpaces(): void
+    {
+        $uid = 'legacy contact 1';
+        $reader = static fn (string $value): array => [
+            'uid' => $value, 'emailAddresses' => ['anna@example.org'],
+        ];
+        $tools = new CardDavToolSet($reader, $reader, new CardDavPolicy(allowedUids: [$uid]));
+
+        self::assertSame(
+            ['contact' => ['uid' => $uid, 'emailAddresses' => ['anna@example.org']]],
+            $tools->read($uid),
+        );
+    }
+
     public function testDeniedLookupsAndFieldsNeverInvokeTheReader(): void
     {
         $calls = 0;

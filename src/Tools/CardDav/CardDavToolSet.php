@@ -120,7 +120,7 @@ final class CardDavToolSet implements AiToolSet
     public function read(string $uid, array $fields = []): array
     {
         $this->beginCall();
-        if ($uid === '' || strlen($uid) > 2048 || preg_match('/[\x00-\x20\x7f]/', $uid)
+        if (trim($uid) === '' || strlen($uid) > 2048 || preg_match('/[\x00-\x1f\x7f]/', $uid)
             || ($this->policy->allowedUids !== null
                 && !in_array($uid, $this->policy->allowedUids, true))) {
             throw new RecoverableToolException('CardDAV UID lookup is invalid or outside the allowed scope.');
@@ -163,8 +163,8 @@ final class CardDavToolSet implements AiToolSet
         if ($record === null) {
             return null;
         }
-        if (!is_array($record) || !is_string($record['uid'] ?? null) || $record['uid'] === ''
-            || strlen($record['uid']) > 2048 || preg_match('/[\x00-\x20\x7f]/', $record['uid'])
+        if (!is_array($record) || !is_string($record['uid'] ?? null) || trim($record['uid']) === ''
+            || strlen($record['uid']) > 2048 || preg_match('/[\x00-\x1f\x7f]/', $record['uid'])
             || !is_array($record['emailAddresses'] ?? null)
             || !array_is_list($record['emailAddresses'])) {
             throw new RuntimeException('CardDAV reader must return uid and an emailAddresses list.');
